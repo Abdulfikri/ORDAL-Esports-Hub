@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, Save, SlidersHorizontal } from 'lucide-react';
 import { api } from '../api';
+import { computeLobbyFeeBreakdown } from '../lib/lobbyFee';
 import type { ScrimGame, ScrimSession, ScrimSettings, ScrimStatus } from '../types';
 import { formatRupiah, PLATFORM_LOBBY_FEE, SCRIM_GAMES } from './ScrimArena';
 
@@ -37,8 +38,17 @@ export const ScrimManagementPanel: React.FC<ScrimManagementPanelProps> = ({
   onRefresh,
   onNotify,
 }) => {
-  const [defaultFee, setDefaultFee] = useState<string>(
-    String(scrimSettings?.defaultLobbyFee ?? PLATFORM_LOBBY_FEE)
+  const initialTotal = scrimSettings?.defaultLobbyFee ?? PLATFORM_LOBBY_FEE;
+  const initialBreakdown = computeLobbyFeeBreakdown(initialTotal, scrimSettings);
+
+  const [platformFeePart, setPlatformFeePart] = useState<string>(
+    String(initialBreakdown.platformFee)
+  );
+  const [rewardEventPart, setRewardEventPart] = useState<string>(
+    String(initialBreakdown.rewardEvent)
+  );
+  const [rewardTopPart, setRewardTopPart] = useState<string>(
+    String(initialBreakdown.rewardTopLeaderboard)
   );
   const [perGameFees, setPerGameFees] = useState<Record<string, string>>({});
   const [applyToOpenScrims, setApplyToOpenScrims] = useState(true);
@@ -46,7 +56,11 @@ export const ScrimManagementPanel: React.FC<ScrimManagementPanelProps> = ({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setDefaultFee(String(scrimSettings?.defaultLobbyFee ?? PLATFORM_LOBBY_FEE));
+    const total = scrimSettings?.defaultLobbyFee ?? PLATFORM_LOBBY_FEE;
+    const nextBreakdown = computeLobbyFeeBreakdown(total, scrimSettings);
+    setPlatformFeePart(String(nextBreakdown.platformFee));
+    setRewardEventPart(String(nextBreakdown.rewardEvent));
+    setRewardTopPart(String(nextBreakdown.rewardTopLeaderboard));
     const nextMap: Record<string, string> = {};
     for (const g of SCRIM_GAMES) {
       const val = scrimSettings?.lobbyFeeByGame?.[g];
@@ -55,11 +69,25 @@ export const ScrimManagementPanel: React.FC<ScrimManagementPanelProps> = ({
     setPerGameFees(nextMap);
   }, [scrimSettings]);
 
+  const parsedPlatformPart = Math.max(0, Number(platformFeePart) || 0);
+  const parsedEventPart = Math.max(0, Number(rewardEventPart) || 0);
+  const parsedTopPart = Math.max(0, Number(rewardTopPart) || 0);
+  const computedDefaultTotal = Math.round(parsedPlatformPart + parsedEventPart + parsedTopPart);
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedDefault = Number(defaultFee);
-    if (!Number.isFinite(parsedDefault) || parsedDefault < 0) {
-      onNotify('Nominal Default Lobby Fee tidak valid.');
+    const pFee = Number(platformFeePart);
+    const rEvent = Number(rewardEventPart);
+    const rTop = Number(rewardTopPart);
+    if (
+      !Number.isFinite(pFee) ||
+      pFee < 0 ||
+      !Number.isFinite(rEvent) ||
+      rEvent < 0 ||
+      !Number.isFinite(rTop) ||
+      rTop < 0
+    ) {
+      onNotify('Nominal komponen Lobby Fee tidak valid.');
       return;
     }
 
@@ -76,10 +104,21 @@ export const ScrimManagementPanel: React.FC<ScrimManagementPanelProps> = ({
       }
     }
 
+    const lobbyFeeBreakdown = {
+      platformFee: Math.round(pFee),
+      rewardEvent: Math.round(rEvent),
+      rewardTopLeaderboard: Math.round(rTop),
+    };
+    const nextDefaultFee =
+      lobbyFeeBreakdown.platformFee +
+      lobbyFeeBreakdown.rewardEvent +
+      lobbyFeeBreakdown.rewardTopLeaderboard;
+
     setSaving(true);
     try {
       const res = await api.updateScrimSettings({
-        defaultLobbyFee: Math.round(parsedDefault),
+        defaultLobbyFee: nextDefaultFee,
+        lobbyFeeBreakdown,
         lobbyFeeByGame,
         applyToOpenScrims,
       });
@@ -120,30 +159,24 @@ export const ScrimManagementPanel: React.FC<ScrimManagementPanelProps> = ({
               <span>Pengaturan Lobby Fee Scrim</span>
             </div>
             <p className="mt-1 font-telemetry text-xs text-[#94A3B8]">
-              Atur tarif Lobby Fee ORDAL default maupun tarif khusus per judul game. Biaya split-bill otomatis dibagi dua ke Host &amp; Challenger.
+              Atur rincian komponen Lobby Fee (Platform Fee, Reward Event, dan Reward Top Leaderboard) maupun tarif khusus per judul game.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-end gap-3">
-            <div>
-              <label className="block font-telemetry text-[11px] uppercase text-[#94A3B8] mb-1">
-                Default Lobby Fee (Rp)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={5000000}
-                step={5000}
-                value={defaultFee}
-                onChange={(e) => setDefaultFee(e.target.value)}
-                className="w-44 px-3 py-2 bg-[#0A0C10] border border-white/15 rounded-[4px] font-telemetry text-sm font-bold text-[#CCFF00] tabular-nums focus:outline-none focus:border-[#00F0FF]"
-              />
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="px-3.5 py-2 bg-[#0A0C10] border border-[#CCFF00]/35 rounded-[4px]">
+              <div className="font-telemetry text-[10px] uppercase text-[#94A3B8]">
+                Total Default Lobby Fee
+              </div>
+              <div className="font-telemetry text-sm font-bold text-[#CCFF00] tabular-nums">
+                {formatRupiah(computedDefaultTotal)}
+              </div>
             </div>
 
             <button
               type="button"
               onClick={() => setShowPerGameOverrides((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] border border-white/15 text-[#F8FAFC] hover:border-[#00F0FF] font-telemetry text-xs font-semibold uppercase rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] border border-white/15 text-[#F8FAFC] hover:border-[#00F0FF] font-telemetry text-xs font-semibold uppercase rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Tarif per Game {activeOverrideCount > 0 ? `(${activeOverrideCount})` : ''}
               {showPerGameOverrides ? (
@@ -156,7 +189,7 @@ export const ScrimManagementPanel: React.FC<ScrimManagementPanelProps> = ({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 min-h-[38px] bg-[#CCFF00] text-[#0A0C10] font-display text-xs sm:text-sm font-bold uppercase tracking-[0.05em] rounded-[4px] hover:brightness-110 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 min-h-[42px] bg-[#CCFF00] text-[#0A0C10] font-display text-xs sm:text-sm font-bold uppercase tracking-[0.05em] rounded-[4px] hover:brightness-110 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               {saving ? 'Menyimpan...' : 'Simpan Fee'}
@@ -164,11 +197,57 @@ export const ScrimManagementPanel: React.FC<ScrimManagementPanelProps> = ({
           </div>
         </div>
 
+        {/* 3 Breakdown Inputs: Platform Fee, Reward Event, Reward Top Leaderboard */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/[0.06]">
+          <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+            <label className="block font-telemetry text-[11px] uppercase text-[#94A3B8] mb-1">
+              Platform Fee (Rp)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={5000000}
+              step={1000}
+              value={platformFeePart}
+              onChange={(e) => setPlatformFeePart(e.target.value)}
+              className="w-full px-3 py-2 bg-[#12161F] border border-white/15 rounded-[4px] font-telemetry text-sm font-bold text-[#F8FAFC] tabular-nums focus:outline-none focus:border-[#00F0FF]"
+            />
+          </div>
+          <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+            <label className="block font-telemetry text-[11px] uppercase text-[#94A3B8] mb-1">
+              Reward Event (Rp)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={5000000}
+              step={1000}
+              value={rewardEventPart}
+              onChange={(e) => setRewardEventPart(e.target.value)}
+              className="w-full px-3 py-2 bg-[#12161F] border border-white/15 rounded-[4px] font-telemetry text-sm font-bold text-[#00F0FF] tabular-nums focus:outline-none focus:border-[#00F0FF]"
+            />
+          </div>
+          <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+            <label className="block font-telemetry text-[11px] uppercase text-[#94A3B8] mb-1">
+              Reward Top Leaderboard (Rp)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={5000000}
+              step={1000}
+              value={rewardTopPart}
+              onChange={(e) => setRewardTopPart(e.target.value)}
+              className="w-full px-3 py-2 bg-[#12161F] border border-white/15 rounded-[4px] font-telemetry text-sm font-bold text-[#CCFF00] tabular-nums focus:outline-none focus:border-[#00F0FF]"
+            />
+          </div>
+        </div>
+
         {/* Optional Per-Game Lobby Fee Overrides */}
         {showPerGameOverrides && (
           <div className="pt-4 border-t border-white/[0.08] space-y-3">
             <div className="font-telemetry text-[11px] text-[#94A3B8]">
-              Kosongkan input game jika ingin mengikuti Default Lobby Fee ({formatRupiah(Number(defaultFee) || 0)}).
+              Kosongkan input game jika ingin mengikuti Default Lobby Fee ({formatRupiah(computedDefaultTotal)}).
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {SCRIM_GAMES.map((g) => (
@@ -188,7 +267,7 @@ export const ScrimManagementPanel: React.FC<ScrimManagementPanelProps> = ({
                     onChange={(e) =>
                       setPerGameFees((prev) => ({ ...prev, [g]: e.target.value }))
                     }
-                    placeholder={String(Number(defaultFee) || PLATFORM_LOBBY_FEE)}
+                    placeholder={String(computedDefaultTotal)}
                     className="w-28 px-2.5 py-1.5 bg-[#12161F] border border-white/12 rounded-[4px] font-telemetry text-xs text-right text-[#00F0FF] tabular-nums focus:outline-none focus:border-[#00F0FF]"
                   />
                 </div>

@@ -113,35 +113,33 @@ export const FeatureTournamentCountdown: React.FC<FeatureTournamentCountdownProp
   ];
 
   return (
-    <div className="mt-8 relative overflow-hidden rounded-[8px] border border-[#00F0FF]/35 bg-gradient-to-br from-[#12161F] via-[#0E131D] to-[#0A0C10] p-5 sm:p-7 shadow-[0_16px_48px_rgba(0,0,0,0.45)]">
-      {/* Subtle Tactical Corner Glow */}
-      <div
-        className="pointer-events-none absolute -top-24 -right-24 w-64 h-64 rounded-full blur-3xl opacity-20"
-        style={{ backgroundColor: isHighUrgency ? '#FF2E5B' : '#00F0FF' }}
-      />
-
-      {/* Top Row: Feature Tag + Tournament Switcher */}
-      <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[#FF2E5B]/15 border border-[#FF2E5B]/40 font-telemetry text-[11px] font-bold uppercase tracking-[0.08em] text-[#FF2E5B]">
+    <div className="mt-8 rounded-[8px] border border-[#00F0FF]/30 bg-gradient-to-br from-[#12161F] via-[#0F141D] to-[#0A0C10] p-5 sm:p-7 shadow-[0_16px_48px_rgba(0,0,0,0.45)]">
+      {/* Top Row: Unboxed Typographic Kicker + Tournament Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-telemetry text-[11px] font-bold uppercase tracking-[0.08em]">
+          <span className="inline-flex items-center gap-1.5 text-[#FF2E5B]">
             <Flame className="w-3.5 h-3.5" />
-            FEATURE TOURNAMENT
+            Feature Tournament
           </span>
-          <span className="font-telemetry text-[11px] font-semibold uppercase tracking-[0.08em] text-[#00F0FF]">
+          <span aria-hidden="true" className="text-white/25">·</span>
+          <span className="text-[#00F0FF]">
             {activeTournament.game} · {activeTournament.format}
           </span>
           {isAlmostFull && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#CCFF00]/15 border border-[#CCFF00]/35 font-telemetry text-[10px] font-bold uppercase tracking-[0.06em] text-[#CCFF00]">
-              <Zap className="w-3 h-3" />
-              Sisa {remainingSlots} Slot!
-            </span>
+            <>
+              <span aria-hidden="true" className="text-white/25">·</span>
+              <span className="inline-flex items-center gap-1 text-[#CCFF00] tabular-nums">
+                <Zap className="w-3 h-3" />
+                Sisa {remainingSlots} Slot
+              </span>
+            </>
           )}
         </div>
 
         {/* Multi-Tournament Quick Switcher */}
         {featuredCandidates.length > 1 && (
           <div className="w-full sm:w-auto overflow-x-auto no-scrollbar">
-            <div className="inline-flex items-center gap-1.5 min-w-max">
+            <div className="inline-flex items-center gap-1 p-1 bg-[#0A0C10]/80 border border-white/[0.08] rounded-[4px] min-w-max">
               {featuredCandidates.slice(0, 4).map((trn) => {
                 const isSelected = trn.id === activeTournament.id;
                 return (
@@ -149,10 +147,10 @@ export const FeatureTournamentCountdown: React.FC<FeatureTournamentCountdownProp
                     key={trn.id}
                     type="button"
                     onClick={() => setSelectedId(trn.id)}
-                    className={`px-2.5 py-1 rounded-[4px] font-telemetry text-[10px] font-bold uppercase tracking-[0.06em] border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`min-h-[30px] px-2.5 py-1 rounded-[3px] font-telemetry text-[10px] font-bold uppercase tracking-[0.06em] transition-colors cursor-pointer whitespace-nowrap ${
                       isSelected
-                        ? 'bg-[#00F0FF]/15 border-[#00F0FF]/60 text-[#00F0FF]'
-                        : 'bg-[#0A0C10]/70 border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                        ? 'bg-[#00F0FF] text-[#0A0C10]'
+                        : 'text-[#94A3B8] hover:text-[#F8FAFC]'
                     }`}
                   >
                     {trn.game}
@@ -165,41 +163,41 @@ export const FeatureTournamentCountdown: React.FC<FeatureTournamentCountdownProp
       </div>
 
       {/* Main Content Split */}
-      <div className="relative mt-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+      <div className="mt-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
         {/* Left: Tournament Spotlight & Slot Urgency */}
-        <div className="lg:col-span-6 space-y-4">
+        <div className="lg:col-span-6 space-y-5">
           <div>
             <h3 className="font-display text-2xl sm:text-3xl font-bold uppercase tracking-[0.01em] text-[#F8FAFC] leading-tight">
               {activeTournament.name}
             </h3>
-            <p className="mt-1.5 text-sm text-[#94A3B8] leading-relaxed line-clamp-2">
+            <p className="mt-2 text-sm text-[#94A3B8] leading-relaxed line-clamp-2">
               {activeTournament.description}
             </p>
           </div>
 
-          {/* Key Metadata Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-telemetry text-xs">
-            <div className="p-3 rounded-[4px] bg-[#0A0C10]/85 border border-white/[0.07]">
+          {/* Clean Hairline Key Metadata Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 py-3.5 border-y border-white/[0.08] font-telemetry text-xs">
+            <div>
               <div className="text-[10px] uppercase tracking-[0.08em] text-[#94A3B8] flex items-center gap-1.5">
                 <Trophy className="w-3.5 h-3.5 text-[#CCFF00]" />
                 Prize Pool
               </div>
-              <div className="mt-1 font-bold text-[#CCFF00] text-sm">
+              <div className="mt-1 font-bold text-[#CCFF00] text-sm tabular-nums">
                 {activeTournament.prizePool}
               </div>
             </div>
 
-            <div className="p-3 rounded-[4px] bg-[#0A0C10]/85 border border-white/[0.07]">
+            <div>
               <div className="text-[10px] uppercase tracking-[0.08em] text-[#94A3B8] flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-[#00F0FF]" />
                 Kick-Off
               </div>
-              <div className="mt-1 font-bold text-[#F8FAFC] text-xs sm:text-sm truncate">
+              <div className="mt-1 font-bold text-[#F8FAFC] text-xs sm:text-sm truncate tabular-nums">
                 {activeTournament.startDate}
               </div>
             </div>
 
-            <div className="p-3 rounded-[4px] bg-[#0A0C10]/85 border border-white/[0.07]">
+            <div>
               <div className="text-[10px] uppercase tracking-[0.08em] text-[#94A3B8] flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-[#FF2E5B]" />
                 Kuota Tim
@@ -217,7 +215,7 @@ export const FeatureTournamentCountdown: React.FC<FeatureTournamentCountdownProp
                 Progres Pendaftaran Slot
               </span>
               <span
-                className={`font-bold uppercase tracking-[0.05em] ${
+                className={`font-bold uppercase tracking-[0.05em] tabular-nums ${
                   isFull
                     ? 'text-[#FF2E5B]'
                     : isAlmostFull
@@ -247,7 +245,7 @@ export const FeatureTournamentCountdown: React.FC<FeatureTournamentCountdownProp
         </div>
 
         {/* Right: Visual Countdown Blocks + Conversion CTA */}
-        <div className="lg:col-span-6 flex flex-col justify-between gap-4 bg-[#0A0C10]/75 border border-white/[0.08] rounded-[6px] p-4 sm:p-5">
+        <div className="lg:col-span-6 flex flex-col justify-between gap-4 bg-[#0A0C10]/85 border border-white/[0.08] rounded-[6px] p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-telemetry text-[11px] font-bold uppercase tracking-[0.08em] text-[#94A3B8]">
               <Timer className="w-4 h-4 text-[#00F0FF]" />
@@ -255,10 +253,16 @@ export const FeatureTournamentCountdown: React.FC<FeatureTournamentCountdownProp
                 ? 'Turnamen Sedang Berlangsung'
                 : 'Hitung Mundur Menuju Kick-Off'}
             </span>
-            <span className="inline-flex items-center gap-1.5 font-telemetry text-[10px] font-bold uppercase text-[#CCFF00]">
-              <span className="w-2 h-2 rounded-full bg-[#CCFF00] live-dot-pulse" />
-              {isStarted ? 'LIVE NOW' : 'SIGN-UP OPEN'}
-            </span>
+            {isStarted ? (
+              <span className="inline-flex items-center gap-1.5 font-telemetry text-[10px] font-bold uppercase text-[#FF2E5B]">
+                <span className="w-2 h-2 rounded-full bg-[#FF2E5B] live-dot-pulse" />
+                LIVE NOW
+              </span>
+            ) : (
+              <span className="font-telemetry text-[10px] font-bold uppercase tracking-[0.08em] text-[#CCFF00]">
+                SIGN-UP OPEN
+              </span>
+            )}
           </div>
 
           {/* 4-Block Tactical Countdown */}

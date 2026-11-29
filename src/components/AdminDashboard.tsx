@@ -20,18 +20,23 @@ import {
   Minus,
   Pencil,
   Plus,
+  Power,
   Receipt,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Swords,
   Trash2,
   Trophy,
+  Upload,
   UserCog,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
+import { compressImageDataUrl } from '../lib/imageUpload';
+import { sanitizeImageSrc } from '../lib/urlSafety';
 import { api } from '../api';
 import type {
   AuthUser,
@@ -56,6 +61,7 @@ import type {
 import { AuditLogPanel } from './AuditLogPanel';
 import { OrdalMonogram, OrdalWordmark } from './BrandAssets';
 import { CasterBadges } from './CasterBadges';
+import { CasterPerformanceChart } from './CasterPerformanceChart';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { computeDauMetrics, DauAnalyticsPanel } from './DauAnalyticsPanel';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -63,15 +69,18 @@ import { GamePerformanceIncomePanel } from './GamePerformanceIncomePanel';
 import { HeroSettingsPanel } from './HeroSettingsPanel';
 import { InteractiveDataDashboard } from './InteractiveDataDashboard';
 import { LiveBracketCanvas } from './LiveBracketCanvas';
+import { ModernDatePicker } from './ModernDatePicker';
 import { MonthlyTournamentRegistrationsChart } from './MonthlyTournamentRegistrationsChart';
 import { NewsThumbnailUploader } from './NewsThumbnailUploader';
 import { PaymentDetailCenter } from './PaymentDetailCenter';
 import { PerformanceMetricsWidget } from './PerformanceMetricsWidget';
 import { PlatformActivityChart } from './PlatformActivityChart';
-import { formatRupiah, SCRIM_CASTERS, SCRIM_GAMES, TIME_SLOTS } from './ScrimArena';
+import { formatRupiah, SCRIM_GAMES, TIME_SLOTS } from './ScrimArena';
+import { getMinScrimBookingDateIso, MIN_SCRIM_BOOKING_LEAD_DAYS } from '../lib/scrimDate';
 import { ScrimManagementPanel } from './ScrimManagementPanel';
 import { SocSecurityPanel } from './SocSecurityPanel';
 import { TournamentDetailHub } from './TournamentDetailHub';
+import { WeeklyScrimTrendChart } from './WeeklyScrimTrendChart';
 
 type AdminTab =
   | 'overview'
@@ -103,10 +112,11 @@ type ExportDataset =
 interface AdminDashboardProps {
   user: AuthUser;
   db: OrdalDatabase;
+  initialTab?: 'overview' | 'casters';
   onUserUpdated?: (user: AuthUser) => void;
   onRefresh: () => Promise<void>;
+  onOpenSuperAdminPortal?: () => void;
   onBackToSite: () => void;
-  onMonitorCaster: (casterId?: string) => void;
   onLogout: () => void;
   onNotify: (msg: string) => void;
 }
@@ -140,7 +150,7 @@ const NAV_ITEMS: {
   { id: 'analytics', label: 'Data Dashboard', group: 'Konten & Analitik', icon: BarChart3 },
   { id: 'hero', label: 'Hero & Logo', group: 'Konten & Analitik', icon: LayoutTemplate },
   { id: 'news', label: 'News', group: 'Konten & Analitik', icon: FileText },
-  { id: 'league-ops', label: 'Akun League Ops', group: 'Tata Kelola & Keamanan', icon: UserCog },
+  { id: 'league-ops', label: 'Akun Admin & Ops', group: 'Tata Kelola & Keamanan', icon: UserCog },
   { id: 'soc', label: 'SOC Security', group: 'Tata Kelola & Keamanan', icon: ShieldCheck },
   { id: 'audit', label: 'Audit Log', group: 'Tata Kelola & Keamanan', icon: History },
   { id: 'exports', label: 'Export Data', group: 'Tata Kelola & Keamanan', icon: Download },
@@ -149,15 +159,20 @@ const NAV_ITEMS: {
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   user,
   db,
+  initialTab = 'overview',
   onUserUpdated,
   onRefresh,
+  onOpenSuperAdminPortal,
   onBackToSite,
-  onMonitorCaster,
   onLogout,
   onNotify,
 }) => {
-  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [searchQuery, setSearchQuery] = useState('');
   const [scrimGameFilter, setScrimGameFilter] = useState<'ALL' | ScrimGame>('ALL');
   const [scrimStatusFilter, setScrimStatusFilter] = useState<'ALL' | ScrimStatus>('ALL');
@@ -220,16 +235,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newCasterMaxMatches, setNewCasterMaxMatches] = useState<number>(2);
   const [newCasterGames, setNewCasterGames] = useState<ScrimGame[]>(['POINT BLANK', 'FREE FIRE', 'EFOOTBALL']);
   const [newCasterBio, setNewCasterBio] = useState('');
+  const [newCasterStatus, setNewCasterStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
   const [newCasterVerified, setNewCasterVerified] = useState(true);
   const [newCasterTopCaster, setNewCasterTopCaster] = useState(false);
   const [casterBadgeFilter, setCasterBadgeFilter] = useState<
     'ALL' | 'VERIFIED' | 'TOP_CASTER' | 'UNBADGED'
   >('ALL');
+  const [casterStatusFilter, setCasterStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [badgeSavingKey, setBadgeSavingKey] = useState<string | null>(null);
+  const [statusSavingCasterId, setStatusSavingCasterId] = useState<string | null>(null);
   const [casterModalError, setCasterModalError] = useState('');
+  const [inspectCasterId, setInspectCasterId] = useState<string | null>(null);
+
+  const inspectedCaster = useMemo(
+    () => (inspectCasterId ? db.casters.find((c) => c.id === inspectCasterId) || null : null),
+    [inspectCasterId, db.casters]
+  );
 
   useEscapeKey(
-    Boolean(!deleteTarget && (confirmBracketTarget || createCasterOpen || resultTarget || modalMode)),
+    Boolean(
+      !deleteTarget &&
+        (confirmBracketTarget || createCasterOpen || inspectCasterId || resultTarget || modalMode)
+    ),
     () => {
       if (confirmBracketTarget) {
         if (busyId !== confirmBracketTarget.trn.id) setConfirmBracketTarget(null);
@@ -238,6 +265,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           setCreateCasterOpen(false);
           setCasterModalError('');
         }
+      } else if (inspectCasterId) {
+        setInspectCasterId(null);
       } else if (resultTarget) {
         if (!savingResult) {
           setResultTarget(null);
@@ -270,6 +299,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleToggleCasterStatus = async (caster: Shoutcaster) => {
+    const nextStatus: 'ACTIVE' | 'INACTIVE' =
+      caster.status === 'INACTIVE' ? 'ACTIVE' : 'INACTIVE';
+    setStatusSavingCasterId(caster.id);
+    try {
+      await api.updateCaster(caster.id, { status: nextStatus });
+      await onRefresh();
+      onNotify(
+        nextStatus === 'ACTIVE'
+          ? `Akun Shoutcaster "${caster.name}" diaktifkan kembali.`
+          : `Akun Shoutcaster "${caster.name}" dinonaktifkan. Caster tidak dapat login atau dipilih pada booking scrim baru.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal mengubah status akun caster.');
+    } finally {
+      setStatusSavingCasterId(null);
+    }
+  };
+
   const handleCreateCaster = async (e: React.FormEvent) => {
     e.preventDefault();
     setCasterModalError('');
@@ -287,7 +335,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         maxMatchesPerDay: Number(newCasterMaxMatches) || 2,
         specialtyGames: newCasterGames,
         bio: newCasterBio.trim() || undefined,
-        status: 'ACTIVE',
+        status: newCasterStatus,
         isVerified: newCasterVerified,
         isTopCaster: newCasterTopCaster,
       });
@@ -302,6 +350,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setNewCasterMaxMatches(2);
       setNewCasterGames(['POINT BLANK', 'FREE FIRE', 'EFOOTBALL']);
       setNewCasterBio('');
+      setNewCasterStatus('ACTIVE');
       setNewCasterVerified(true);
       setNewCasterTopCaster(false);
       onNotify(`Caster "${res.caster.name}" berhasil ditambahkan! Akun login: ${res.user.email}`);
@@ -314,19 +363,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  // League Ops Operator Account Management state (Super Admin only)
+  // Super Admin & League Ops Account Management state (Super Admin only)
   const [leagueOpsName, setLeagueOpsName] = useState('');
   const [leagueOpsEmail, setLeagueOpsEmail] = useState('');
+  const [inviteAdminRole, setInviteAdminRole] = useState<'SUPER_ADMIN' | 'LEAGUE_OPS'>('SUPER_ADMIN');
+  const [adminRoleFilter, setAdminRoleFilter] = useState<'ALL' | 'SUPER_ADMIN' | 'LEAGUE_OPS'>('ALL');
   const [creatingLeagueOps, setCreatingLeagueOps] = useState(false);
   const [leagueOpsError, setLeagueOpsError] = useState('');
   const [leagueOpsSuccess, setLeagueOpsSuccess] = useState('');
+  const [updatingAdminRoleId, setUpdatingAdminRoleId] = useState<string | null>(null);
   const [confirmDeleteLeagueOpsId, setConfirmDeleteLeagueOpsId] = useState<string | null>(null);
   const [deletingLeagueOpsId, setDeletingLeagueOpsId] = useState<string | null>(null);
 
-  const leagueOpsUsers = useMemo(
-    () => adminUsers.filter((u) => u.role === 'LEAGUE_OPS'),
+  const privilegedUsers = useMemo(
+    () =>
+      adminUsers
+        .filter((u) => u.role === 'SUPER_ADMIN' || u.role === 'LEAGUE_OPS')
+        .sort((a, b) => {
+          if (a.role !== b.role) return a.role === 'SUPER_ADMIN' ? -1 : 1;
+          return (b.createdAt || '').localeCompare(a.createdAt || '');
+        }),
     [adminUsers]
   );
+
+  const superAdminUsersCount = useMemo(
+    () => privilegedUsers.filter((u) => u.role === 'SUPER_ADMIN').length,
+    [privilegedUsers]
+  );
+
+  const leagueOpsUsers = useMemo(
+    () => privilegedUsers.filter((u) => u.role === 'LEAGUE_OPS'),
+    [privilegedUsers]
+  );
+
+  const filteredPrivilegedUsers = useMemo(() => {
+    if (adminRoleFilter === 'ALL') return privilegedUsers;
+    return privilegedUsers.filter((u) => u.role === adminRoleFilter);
+  }, [privilegedUsers, adminRoleFilter]);
+
+  const reloadAdminUsersDirectory = async () => {
+    const res = await api.getAdminUsers();
+    setAdminUsers(res.users || []);
+  };
 
   const handleCreateLeagueOps = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,19 +412,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setLeagueOpsSuccess('');
     setCreatingLeagueOps(true);
     try {
-      const res = await api.createLeagueOpsUser({
+      const res = await api.invitePrivilegedUser({
         displayName: leagueOpsName.trim(),
         email: leagueOpsEmail.trim(),
+        role: inviteAdminRole,
       });
-      setAdminUsers((prev) => [...prev, res.user]);
+      await reloadAdminUsersDirectory();
       setLeagueOpsName('');
       setLeagueOpsEmail('');
       await onRefresh();
-      const msg = `Undangan League Ops "${res.user.displayName}" (${res.user.email}) berhasil dibuat.`;
+      const msg = res.promotedExisting
+        ? `Akun terdaftar ${res.user.email} langsung dipromosikan menjadi ${inviteAdminRole}.`
+        : `Undangan ${inviteAdminRole} untuk "${res.user.email}" berhasil dibuat.`;
       setLeagueOpsSuccess(msg);
       onNotify(msg);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal membuat undangan League Ops.';
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan akses admin/operator.';
       setLeagueOpsError(msg);
       onNotify(msg);
     } finally {
@@ -354,16 +435,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleChangePrivilegedRole = async (
+    target: AuthUser,
+    nextRole: 'SUPER_ADMIN' | 'LEAGUE_OPS' | 'TEAM'
+  ) => {
+    if (target.role === nextRole) return;
+    setUpdatingAdminRoleId(target.id);
+    try {
+      await api.updateUserRole(target.id, nextRole);
+      await reloadAdminUsersDirectory();
+      await onRefresh();
+      onNotify(
+        target.isPendingInvite && nextRole === 'TEAM'
+          ? `Undangan ${target.email} dibatalkan.`
+          : `Peran ${target.email} diubah menjadi ${nextRole}.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal mengubah peran akun.');
+    } finally {
+      setUpdatingAdminRoleId(null);
+    }
+  };
+
+  const handleSyncPrivilegedMarker = async (target: AuthUser) => {
+    setUpdatingAdminRoleId(target.id);
+    try {
+      await api.syncAdminMarker(target.id);
+      await reloadAdminUsersDirectory();
+      onNotify(`Marker akses Super Admin untuk ${target.email} berhasil disinkronkan.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal menyinkronkan marker admin.');
+    } finally {
+      setUpdatingAdminRoleId(null);
+    }
+  };
+
   const handleDeleteLeagueOps = async (target: AuthUser) => {
     setDeletingLeagueOpsId(target.id);
     try {
-      await api.deleteLeagueOpsUser(target.id);
-      setAdminUsers((prev) => prev.filter((u) => u.id !== target.id));
+      await api.deleteRegisteredUser(target.id);
+      await reloadAdminUsersDirectory();
       setConfirmDeleteLeagueOpsId(null);
       await onRefresh();
-      onNotify(`Akses League Ops untuk ${target.displayName} berhasil dihapus.`);
+      onNotify(`Akses ${target.role} untuk ${target.email} berhasil dihapus.`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal menghapus akun League Ops.');
+      onNotify(err instanceof Error ? err.message : 'Gagal menghapus akun.');
     } finally {
       setDeletingLeagueOpsId(null);
     }
@@ -447,6 +563,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setFormState({
         name: '',
         tag: '',
+        logoUrl: '',
         tournamentId: db.tournaments[0]?.id || '',
         captainIgn: '',
         captainContact: '',
@@ -455,19 +572,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         checkInStatus: 'PENDING',
       });
     } else if (tab === 'scrims') {
-      const defaultCaster = (db.casters || [])[0];
+      const defaultCaster = (db.casters || []).find((c) => c.status !== 'INACTIVE');
       setFormState({
         game: 'POINT BLANK',
-        date: '2026-11-25',
+        date: getMinScrimBookingDateIso(),
         timeSlot: TIME_SLOTS[0],
         mode: 'OPEN_LOBBY',
         status: 'OPEN_LOBBY',
         casterId: defaultCaster?.id || '',
-        casterName: defaultCaster?.name || SCRIM_CASTERS[0].name,
-        casterRate: defaultCaster?.rateCard ?? SCRIM_CASTERS[0].rate,
+        casterName: defaultCaster?.name || '',
+        casterRate: defaultCaster?.rateCard ?? 0,
         hostTeamName: '',
-        hostRosterCore: '',
+        hostTeamLogo: '',
+        hostCaptainContact: '',
         challengerTeamName: '',
+        challengerCaptainContact: '',
       });
     } else if (tab === 'news') {
       setFormState({
@@ -496,6 +615,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setFormState({
         name: s.name,
         tag: s.tag,
+        logoUrl: s.logoUrl || '',
         tournamentId: s.tournamentId,
         captainIgn: s.captainIgn,
         captainContact: s.captainContact,
@@ -515,8 +635,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         casterName: sc.casterName,
         casterRate: sc.casterRate,
         hostTeamName: sc.hostTeamName,
-        hostRosterCore: sc.hostRosterCore.join(', '),
+        hostTeamLogo: sc.hostTeamLogo || '',
+        hostCaptainContact: sc.hostCaptainContact || '',
         challengerTeamName: sc.challengerTeamName,
+        challengerCaptainContact: sc.challengerCaptainContact || '',
       });
     } else {
       setFormState({ ...(item as unknown as Record<string, string | number>) });
@@ -552,34 +674,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onNotify('Skor & status match diperbarui.');
         }
       } else if (activeTab === 'squads') {
+        const parsedRoster = String(formState.roster || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (
+          !String(formState.name || '').trim() ||
+          !String(formState.tag || '').trim() ||
+          (modalMode === 'create' && !String(formState.logoUrl || '').trim()) ||
+          !String(formState.captainIgn || '').trim() ||
+          !String(formState.captainContact || '').trim() ||
+          parsedRoster.length === 0
+        ) {
+          throw new Error(
+            'Nama Tim, Tag, Logo Tim, IGN Kapten, Kontak Kapten Tim, dan Roster Tim wajib diisi lengkap.'
+          );
+        }
+        const squadPayload: Partial<Squad> = {
+          ...(formState as unknown as Partial<Squad>),
+          logoUrl: String(formState.logoUrl || '').trim(),
+          captainContact: String(formState.captainContact || '').trim(),
+          roster: parsedRoster,
+        };
         if (modalMode === 'create') {
-          await api.createSquad(formState as unknown as Partial<Squad>);
+          await api.createSquad(squadPayload);
           onNotify('Squad baru berhasil didaftarkan.');
         } else if (editingId) {
-          await api.updateSquad(editingId, formState as unknown as Partial<Squad>);
+          await api.updateSquad(editingId, squadPayload);
           onNotify('Data roster squad diperbarui.');
         }
       } else if (activeTab === 'scrims') {
         const liveCaster = (db.casters || []).find(
-          (c) => c.id === formState.casterId || c.name === formState.casterName
+          (c) => c.id === formState.casterId || (formState.casterName && c.name === formState.casterName)
         );
-        const fallbackCaster =
-          SCRIM_CASTERS.find((c) => c.name === formState.casterName) || SCRIM_CASTERS[0];
-        const payload = {
+        if (!liveCaster) {
+          setModalError('Silakan pilih Shoutcaster resmi yang tersedia untuk sesi scrim ini.');
+          setSaving(false);
+          return;
+        }
+        const payload: Partial<ScrimSession> = {
           game: formState.game as ScrimGame,
-          date: String(formState.date || '2026-11-25'),
+          date: String(formState.date || getMinScrimBookingDateIso()),
           timeSlot: String(formState.timeSlot || '20:00 WIB'),
           mode: formState.mode as ScrimMode,
           status: formState.status as ScrimStatus,
-          casterId: liveCaster?.id || undefined,
-          casterName: liveCaster?.name || fallbackCaster.name,
-          casterRate: liveCaster ? liveCaster.rateCard : fallbackCaster.rate,
+          casterId: liveCaster.id,
+          casterName: liveCaster.name,
+          casterRate: liveCaster.rateCard,
           hostTeamName: String(formState.hostTeamName || ''),
-          hostRosterCore: String(formState.hostRosterCore || '')
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
+          hostTeamLogo: String(formState.hostTeamLogo || ''),
+          hostCaptainContact: String(formState.hostCaptainContact || ''),
+          hostRosterCore: [],
           challengerTeamName: String(formState.challengerTeamName || ''),
+          challengerCaptainContact: String(formState.challengerCaptainContact || ''),
         };
         if (modalMode === 'create') {
           await api.createScrim(payload);
@@ -623,6 +770,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (tab === 'matches') await api.deleteMatch(id);
       if (tab === 'squads') await api.deleteSquad(id);
       if (tab === 'news') await api.deleteNews(id);
+      if (tab === 'casters') {
+        await api.deleteCaster(id);
+        setAdminUsers((prev) => prev.filter((u) => u.casterId !== id));
+      }
       await onRefresh();
       setDeleteTarget(null);
       onNotify(`${label} berhasil dihapus.`);
@@ -689,19 +840,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     await executeGenerateBracket(trn);
   };
 
-  const handleToggleCheckIn = async (squad: Squad) => {
+  const handleSquadDecision = async (squad: Squad, nextStatus: CheckInStatus) => {
     setBusyId(squad.id);
     try {
-      const nextStatus: CheckInStatus =
-        squad.checkInStatus === 'CHECKED IN' ? 'PENDING' : 'CHECKED IN';
       await api.updateSquad(squad.id, { checkInStatus: nextStatus });
       await onRefresh();
-      onNotify(`Status check-in ${squad.tag}: ${nextStatus}`);
+      const decisionLabel =
+        nextStatus === 'CHECKED IN'
+          ? 'DITERIMA'
+          : nextStatus === 'DISQUALIFIED'
+            ? 'DITOLAK'
+            : 'PENDING';
+      onNotify(`Pendaftaran ${squad.tag} (${squad.name}) diperbarui menjadi ${decisionLabel}.`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal memperbarui status check-in.');
+      onNotify(err instanceof Error ? err.message : 'Gagal memperbarui status pendaftaran squad.');
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleToggleCheckIn = async (squad: Squad) => {
+    const nextStatus: CheckInStatus =
+      squad.checkInStatus === 'CHECKED IN' ? 'PENDING' : 'CHECKED IN';
+    await handleSquadDecision(squad, nextStatus);
   };
 
   const handleBulkCheckInPending = async (pendingList: Squad[]) => {
@@ -871,7 +1032,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               : item.id === 'payments'
                                 ? pendingPaymentsCount
                                 : item.id === 'league-ops'
-                                  ? leagueOpsUsers.length
+                                  ? privilegedUsers.length
                                   : 0;
                     return (
                       <button
@@ -917,6 +1078,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
 
         <div className="p-4 border-t border-white/[0.08] space-y-2">
+          {onOpenSuperAdminPortal && (
+            <button
+              type="button"
+              onClick={onOpenSuperAdminPortal}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#FF2E5B]/15 hover:bg-[#FF2E5B]/25 border border-[#FF2E5B]/45 text-[#F8FAFC] font-display text-sm font-semibold uppercase tracking-[0.05em] rounded-[4px] transition-colors cursor-pointer"
+            >
+              <Crown className="w-4 h-4 text-[#FF2E5B]" />
+              Super Admin Portal
+            </button>
+          )}
           <button
             type="button"
             onClick={onBackToSite}
@@ -987,24 +1158,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
             )}
             {activeTab === 'casters' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setCreateCasterOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[38px] bg-[#00F0FF] text-[#0A0C10] font-display text-xs sm:text-sm font-bold uppercase tracking-[0.05em] rounded-[4px] hover:shadow-[0_0_16px_rgba(0,240,255,0.45)] transition-all cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4" />
-                  Tambah Caster
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onMonitorCaster()}
-                  className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[38px] bg-[#CCFF00] text-[#0A0C10] font-display text-xs sm:text-sm font-bold uppercase tracking-[0.05em] rounded-[4px] hover:brightness-110 transition-all cursor-pointer whitespace-nowrap"
-                >
-                  <Mic className="w-4 h-4" />
-                  <span className="hidden sm:inline">Buka</span> Dashboard Caster
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => setCreateCasterOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[38px] bg-[#00F0FF] text-[#0A0C10] font-display text-xs sm:text-sm font-bold uppercase tracking-[0.05em] rounded-[4px] hover:shadow-[0_0_16px_rgba(0,240,255,0.45)] transition-all cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                Tambah Caster
+              </button>
             )}
             {activeTab !== 'overview' &&
               activeTab !== 'analytics' &&
@@ -1180,6 +1341,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {/* Daily Active Users (DAU) Analytics */}
               <DauAnalyticsPanel metrics={dauMetrics} />
+
+              {/* Weekly Scrim Trend & Peak Operational Hours (Recharts BarChart) */}
+              <WeeklyScrimTrendChart scrims={db.scrims || []} />
+
+              {/* Caster Performance Comparison (Recharts Horizontal BarChart) */}
+              <CasterPerformanceChart casters={db.casters || []} scrims={db.scrims || []} />
 
               {/* Monthly Tournament Registrations (Recharts Bar + Trend Line) */}
               <MonthlyTournamentRegistrationsChart db={db} />
@@ -1617,28 +1784,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           {sc.status === 'WAITING_APPROVAL' && (
                             <button
                               type="button"
+                              disabled={busyId === sc.id}
                               onClick={async () => {
-                                await api.approveScrim(sc.id);
-                                await onRefresh();
-                                onNotify('Scrim disetujui, menunggu pembayaran split-bill.');
+                                setBusyId(sc.id);
+                                try {
+                                  await api.approveScrim(sc.id);
+                                  await onRefresh();
+                                  onNotify('Scrim disetujui, menunggu pembayaran split-bill.');
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : 'Gagal menyetujui scrim.');
+                                } finally {
+                                  setBusyId(null);
+                                }
                               }}
-                              className="px-2.5 py-1 bg-[#00F0FF]/15 border border-[#00F0FF]/40 text-[#00F0FF] font-telemetry text-[10px] font-bold uppercase rounded-[4px] cursor-pointer"
+                              className="px-2.5 py-1 bg-[#00F0FF]/15 border border-[#00F0FF]/40 text-[#00F0FF] font-telemetry text-[10px] font-bold uppercase rounded-[4px] cursor-pointer disabled:opacity-50"
                             >
-                              Approve
+                              {busyId === sc.id ? '...' : 'Approve'}
                             </button>
                           )}
                           {(sc.status === 'AWAITING_PAYMENT' || sc.status === 'PARTIALLY_PAID') && (
                             <button
                               type="button"
+                              disabled={busyId === sc.id}
                               onClick={async () => {
-                                if (!sc.hostPaid) await api.payScrim(sc.id, 'host');
-                                if (!sc.challengerPaid) await api.payScrim(sc.id, 'challenger');
-                                await onRefresh();
-                                onNotify('Split-bill ditandai lunas & slot terkunci.');
+                                setBusyId(sc.id);
+                                try {
+                                  if (!sc.hostPaid) await api.payScrim(sc.id, 'host');
+                                  if (!sc.challengerPaid) await api.payScrim(sc.id, 'challenger');
+                                  await onRefresh();
+                                  onNotify('Split-bill ditandai lunas & slot terkunci.');
+                                } catch (err) {
+                                  onNotify(
+                                    err instanceof Error ? err.message : 'Gagal mengunci pembayaran scrim.'
+                                  );
+                                } finally {
+                                  setBusyId(null);
+                                }
                               }}
-                              className="px-2.5 py-1 bg-[#CCFF00]/15 border border-[#CCFF00]/40 text-[#CCFF00] font-telemetry text-[10px] font-bold uppercase rounded-[4px] cursor-pointer"
+                              className="px-2.5 py-1 bg-[#CCFF00]/15 border border-[#CCFF00]/40 text-[#CCFF00] font-telemetry text-[10px] font-bold uppercase rounded-[4px] cursor-pointer disabled:opacity-50"
                             >
-                              Lock Lunas
+                              {busyId === sc.id ? '...' : 'Lock Lunas'}
                             </button>
                           )}
                           <button
@@ -1670,61 +1855,114 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* 1C. MONITOR DASHBOARD CASTER (SUPER ADMIN) */}
           {activeTab === 'casters' && (() => {
             const allCasters = db.casters || [];
+            const activeCasterCount = allCasters.filter((c) => c.status !== 'INACTIVE').length;
+            const inactiveCasterCount = allCasters.filter((c) => c.status === 'INACTIVE').length;
             const verifiedCount = allCasters.filter((c) => Boolean(c.isVerified)).length;
             const topCasterCount = allCasters.filter((c) => Boolean(c.isTopCaster)).length;
             const unbadgedCount = allCasters.filter(
               (c) => !c.isVerified && !c.isTopCaster
             ).length;
             const filteredCasters = allCasters.filter((c) => {
+              const matchesStatus =
+                casterStatusFilter === 'ALL'
+                  ? true
+                  : casterStatusFilter === 'INACTIVE'
+                    ? c.status === 'INACTIVE'
+                    : c.status !== 'INACTIVE';
+              if (!matchesStatus) return false;
               if (casterBadgeFilter === 'VERIFIED') return Boolean(c.isVerified);
               if (casterBadgeFilter === 'TOP_CASTER') return Boolean(c.isTopCaster);
               if (casterBadgeFilter === 'UNBADGED') return !c.isVerified && !c.isTopCaster;
               return true;
             });
 
+            const casterAccountByCasterId = new Map<string, AuthUser>();
+            for (const u of adminUsers) {
+              if (u.role === 'CASTER' && u.casterId) {
+                casterAccountByCasterId.set(u.casterId, u);
+              }
+            }
+
             return (
             <div className="space-y-6">
               <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-white/[0.08]">
                 <div>
                   <h1 className="font-display text-2xl font-bold uppercase text-[#F8FAFC]">
-                    Monitoring Talent &amp; Badge Shoutcaster
+                    Manajemen Akun, Talent &amp; Badge Shoutcaster
                   </h1>
                   <p className="text-sm text-[#94A3B8] mt-0.5">
-                    Kelola badge publik <span className="text-[#00F0FF] font-semibold">Verified</span> &amp;{' '}
-                    <span className="text-[#CCFF00] font-semibold">Top Caster</span>, pantau kuota match harian, Day Off, ratecard, dan akumulasi Lobby Fee.
+                    Tambah akun shoutcaster baru, aktifkan atau nonaktifkan akses caster, kelola badge{' '}
+                    <span className="text-[#00F0FF] font-semibold">Verified</span> &amp;{' '}
+                    <span className="text-[#CCFF00] font-semibold">Top Caster</span>, atau hapus akun permanen.
                   </p>
                 </div>
 
-                {/* Badge Filter Controls */}
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {(
-                    [
-                      { id: 'ALL', label: `Semua (${allCasters.length})` },
-                      { id: 'VERIFIED', label: `Verified (${verifiedCount})` },
-                      { id: 'TOP_CASTER', label: `Top Caster (${topCasterCount})` },
-                      { id: 'UNBADGED', label: `Standar (${unbadgedCount})` },
-                    ] as const
-                  ).map((f) => {
-                    const active = casterBadgeFilter === f.id;
-                    return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setCasterBadgeFilter(f.id)}
-                        className={`min-h-[36px] px-3 py-1.5 rounded-[4px] border font-telemetry text-[11px] font-bold uppercase tracking-[0.06em] transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                          active
-                            ? 'bg-[#00F0FF]/15 border-[#00F0FF] text-[#00F0FF]'
-                            : 'bg-[#12161F] border-white/12 text-[#94A3B8] hover:text-[#F8FAFC]'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    );
-                  })}
+                {/* Account Status & Badge Filter Controls */}
+                <div className="flex flex-col items-start lg:items-end gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      [
+                        { id: 'ALL', label: `Semua Akun (${allCasters.length})` },
+                        { id: 'ACTIVE', label: `Aktif (${activeCasterCount})` },
+                        { id: 'INACTIVE', label: `Nonaktif (${inactiveCasterCount})` },
+                      ] as const
+                    ).map((s) => {
+                      const active = casterStatusFilter === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setCasterStatusFilter(s.id)}
+                          className={`min-h-[34px] px-3 py-1 rounded-[4px] border font-telemetry text-[11px] font-bold uppercase tracking-[0.06em] transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                            active
+                              ? s.id === 'INACTIVE'
+                                ? 'bg-[#FF2E5B]/15 border-[#FF2E5B] text-[#FF2E5B]'
+                                : 'bg-[#CCFF00]/15 border-[#CCFF00] text-[#CCFF00]'
+                              : 'bg-[#12161F] border-white/12 text-[#94A3B8] hover:text-[#F8FAFC]'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      [
+                        { id: 'ALL', label: `Semua Badge (${allCasters.length})` },
+                        { id: 'VERIFIED', label: `Verified (${verifiedCount})` },
+                        { id: 'TOP_CASTER', label: `Top Caster (${topCasterCount})` },
+                        { id: 'UNBADGED', label: `Standar (${unbadgedCount})` },
+                      ] as const
+                    ).map((f) => {
+                      const active = casterBadgeFilter === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setCasterBadgeFilter(f.id)}
+                          className={`min-h-[34px] px-3 py-1 rounded-[4px] border font-telemetry text-[11px] font-bold uppercase tracking-[0.06em] transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                            active
+                              ? 'bg-[#00F0FF]/15 border-[#00F0FF] text-[#00F0FF]'
+                              : 'bg-[#12161F] border-white/12 text-[#94A3B8] hover:text-[#F8FAFC]'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {/* Perbandingan Performa Antar Caster */}
+              <CasterPerformanceChart
+                casters={db.casters || []}
+                scrims={db.scrims || []}
+                compact
+              />
+
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                 {filteredCasters.map((c) => {
                   const casterScrims = (db.scrims || []).filter((s) => s.casterId === c.id);
                   const approved = casterScrims.filter(
@@ -1738,19 +1976,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   );
                   const savingVerified = badgeSavingKey === `${c.id}:isVerified`;
                   const savingTop = badgeSavingKey === `${c.id}:isTopCaster`;
+                  const isInactive = c.status === 'INACTIVE';
+                  const togglingStatus = statusSavingCasterId === c.id;
+                  const linkedAccount = casterAccountByCasterId.get(c.id);
+                  const isWaitingLogin = Boolean(linkedAccount && linkedAccount.id.startsWith('inv-'));
 
                   return (
                     <div
                       key={c.id}
-                      className="p-6 bg-[#12161F] border border-white/[0.08] hover:border-[#00F0FF]/45 rounded-[6px] flex flex-col justify-between gap-5 transition-colors"
+                      className={`p-6 bg-[#12161F] border rounded-[6px] flex flex-col justify-between gap-5 transition-colors ${
+                        isInactive
+                          ? 'border-[#FF2E5B]/35 bg-[#12161F]/75'
+                          : 'border-white/[0.08] hover:border-[#00F0FF]/45'
+                      }`}
                     >
                       <div className="space-y-3">
-                        <div className="flex items-center justify-between font-telemetry text-[11px] uppercase tracking-[0.08em]">
+                        <div className="flex items-center justify-between gap-2 font-telemetry text-[11px] uppercase tracking-[0.08em]">
                           <span className="text-[#CCFF00] font-bold tabular-nums">
                             {formatRupiah(c.rateCard)} / MATCH
                           </span>
-                          <span className="text-[#94A3B8] tabular-nums">
-                            MAKS {c.maxMatchesPerDay || 2} MATCH/HARI
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-bold ${
+                              isInactive ? 'text-[#FF2E5B]' : 'text-[#22C55E]'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                isInactive ? 'bg-[#FF2E5B]' : 'bg-[#22C55E]'
+                              }`}
+                            />
+                            {isInactive ? 'NONAKTIF' : 'AKTIF'}
                           </span>
                         </div>
 
@@ -1760,9 +2015,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               {c.name}
                             </h2>
                             <span className="font-telemetry text-[10px] font-bold uppercase tracking-[0.08em] text-[#94A3B8]">
-                              @{c.alias}
+                              @{c.alias} · MAKS {c.maxMatchesPerDay || 2}/HARI
                             </span>
                           </div>
+                          {linkedAccount && (
+                            <div className="mt-1.5 font-telemetry text-[11px] text-[#94A3B8] truncate">
+                              Akun Google:{' '}
+                              <span className="text-[#E2E8F0]">{linkedAccount.email}</span>
+                              {isWaitingLogin && (
+                                <span className="ml-1.5 text-[#FACC15]">(Menunggu Login)</span>
+                              )}
+                            </div>
+                          )}
                           <div className="mt-2">
                             <CasterBadges
                               isVerified={c.isVerified}
@@ -1857,21 +2121,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onMonitorCaster(c.id)}
-                        className="w-full py-2.5 px-4 bg-[#00F0FF]/12 border border-[#00F0FF]/45 text-[#00F0FF] hover:bg-[#00F0FF] hover:text-[#0A0C10] font-display text-sm font-bold uppercase tracking-[0.05em] rounded-[4px] transition-colors cursor-pointer"
-                      >
-                        Pantau Dashboard Caster →
-                      </button>
+                      <div className="space-y-2 pt-2 border-t border-white/[0.08]">
+                        <button
+                          type="button"
+                          onClick={() => setInspectCasterId(c.id)}
+                          className="w-full py-2.5 px-4 bg-[#00F0FF]/12 border border-[#00F0FF]/45 text-[#00F0FF] hover:bg-[#00F0FF] hover:text-[#0A0C10] font-display text-sm font-bold uppercase tracking-[0.05em] rounded-[4px] transition-colors cursor-pointer"
+                        >
+                          Detail Jadwal &amp; Payout →
+                        </button>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={togglingStatus || busyId === c.id}
+                            onClick={() => handleToggleCasterStatus(c)}
+                            className={`min-h-[38px] px-3 py-2 rounded-[4px] border inline-flex items-center justify-center gap-1.5 font-telemetry text-[11px] font-bold uppercase tracking-[0.04em] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                              isInactive
+                                ? 'bg-[#22C55E]/15 border-[#22C55E]/50 text-[#86EFAC] hover:bg-[#22C55E] hover:text-[#0A0C10]'
+                                : 'bg-[#0A0C10] border-[#FACC15]/40 text-[#FACC15] hover:bg-[#FACC15]/15'
+                            }`}
+                          >
+                            <Power className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {togglingStatus
+                                ? 'Menyimpan...'
+                                : isInactive
+                                  ? 'Aktifkan'
+                                  : 'Nonaktifkan'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={togglingStatus || busyId === c.id}
+                            onClick={() => handleDelete('casters', c.id, c.name)}
+                            className="min-h-[38px] px-3 py-2 rounded-[4px] border border-[#FF2E5B]/40 bg-[#0A0C10] text-[#FF2E5B] hover:bg-[#FF2E5B] hover:text-white inline-flex items-center justify-center gap-1.5 font-telemetry text-[11px] font-bold uppercase tracking-[0.04em] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Hapus Akun</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
               </div>
 
               {filteredCasters.length === 0 && (
-                <div className="p-8 bg-[#12161F] border border-white/[0.08] rounded-[6px] text-center font-telemetry text-xs text-[#94A3B8]">
-                  Tidak ada Shoutcaster pada filter badge ini.
+                <div className="p-8 bg-[#12161F] border border-white/[0.08] rounded-[6px] text-center space-y-3">
+                  <p className="font-telemetry text-xs text-[#94A3B8]">
+                    Tidak ada Shoutcaster yang cocok dengan filter status &amp; badge saat ini.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setCreateCasterOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#00F0FF] text-[#0A0C10] font-display text-xs font-bold uppercase rounded-[4px] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Caster Baru
+                  </button>
                 </div>
               )}
 
@@ -1939,11 +2245,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   await api.updateWithdrawalStatus(w.id, 'PAID');
                                   await onRefresh();
                                   onNotify(`Withdraw ${w.casterName} (${formatRupiah(w.amount)}) ditandai PAID.`);
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : 'Gagal memperbarui status withdraw.');
                                 } finally {
                                   setBusyId(null);
                                 }
                               }}
-                              className="px-3.5 py-1.5 bg-[#00F0FF] text-[#0A0C10] font-telemetry text-xs font-bold uppercase rounded-[4px] hover:brightness-110 cursor-pointer"
+                              className="px-3.5 py-1.5 bg-[#00F0FF] text-[#0A0C10] font-telemetry text-xs font-bold uppercase rounded-[4px] hover:brightness-110 cursor-pointer disabled:opacity-50"
                             >
                               Tandai PAID
                             </button>
@@ -1956,11 +2264,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   await api.updateWithdrawalStatus(w.id, 'REJECTED');
                                   await onRefresh();
                                   onNotify(`Withdraw ${w.casterName} ditolak.`);
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : 'Gagal menolak withdraw.');
                                 } finally {
                                   setBusyId(null);
                                 }
                               }}
-                              className="px-3 py-1.5 border border-[#FF2E5B]/60 text-[#FF2E5B] font-telemetry text-xs font-bold uppercase rounded-[4px] hover:bg-[#FF2E5B]/10 cursor-pointer"
+                              className="px-3 py-1.5 border border-[#FF2E5B]/60 text-[#FF2E5B] font-telemetry text-xs font-bold uppercase rounded-[4px] hover:bg-[#FF2E5B]/10 cursor-pointer disabled:opacity-50"
                             >
                               Tolak
                             </button>
@@ -2207,14 +2517,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           >
                             {s.checkInStatus === 'CHECKED IN' && <Check className="w-3 h-3" />}
                             {s.checkInStatus === 'CHECKED IN'
-                              ? 'TERVERIFIKASI'
+                              ? 'DITERIMA'
                               : s.checkInStatus === 'DISQUALIFIED'
-                                ? 'DISKUALIFIKASI'
-                                : 'MENUNGGU CHECK-IN'}
+                                ? 'DITOLAK'
+                                : 'MENUNGGU'}
                           </button>
                         </td>
                         <td className="py-3.5 px-4 text-right">
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex items-center gap-1.5">
+                            {s.checkInStatus !== 'CHECKED IN' && (
+                              <button
+                                type="button"
+                                disabled={busyId === s.id}
+                                onClick={() => handleSquadDecision(s, 'CHECKED IN')}
+                                title="Terima pendaftaran turnamen squad ini"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border border-[#CCFF00]/40 bg-[#CCFF00]/10 text-[#CCFF00] hover:bg-[#CCFF00]/20 font-telemetry text-[10px] font-bold uppercase disabled:opacity-50 cursor-pointer"
+                              >
+                                <Check className="w-3 h-3" />
+                                Terima
+                              </button>
+                            )}
+                            {s.checkInStatus !== 'DISQUALIFIED' && (
+                              <button
+                                type="button"
+                                disabled={busyId === s.id}
+                                onClick={() => handleSquadDecision(s, 'DISQUALIFIED')}
+                                title="Tolak pendaftaran turnamen squad ini"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border border-[#FF2E5B]/40 bg-[#FF2E5B]/10 text-[#FF2E5B] hover:bg-[#FF2E5B]/20 font-telemetry text-[10px] font-bold uppercase disabled:opacity-50 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                                Tolak
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openEditModal('squads', s)}
@@ -2260,17 +2594,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <tr key={n.id} className="hover:bg-white/[0.02]">
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
-                          {n.thumbnailUrl ? (
-                            <img
-                              src={n.thumbnailUrl}
-                              alt={n.title}
-                              className="w-10 h-[50px] object-cover rounded-[4px] border border-white/15 shrink-0 bg-[#0A0C10]"
-                            />
-                          ) : (
-                            <div className="w-10 h-[50px] rounded-[4px] border border-dashed border-white/15 bg-[#0A0C10] flex items-center justify-center font-telemetry text-[9px] text-[#64748B] shrink-0">
-                              4:5
-                            </div>
-                          )}
+                          {(() => {
+                            const safeThumb = sanitizeImageSrc(n.thumbnailUrl);
+                            return safeThumb ? (
+                              <img
+                                src={safeThumb}
+                                alt={n.title}
+                                referrerPolicy="no-referrer"
+                                className="w-10 h-[50px] object-cover rounded-[4px] border border-white/15 shrink-0 bg-[#0A0C10]"
+                              />
+                            ) : (
+                              <div className="w-10 h-[50px] rounded-[4px] border border-dashed border-white/15 bg-[#0A0C10] flex items-center justify-center font-telemetry text-[9px] text-[#64748B] shrink-0">
+                                4:5
+                              </div>
+                            );
+                          })()}
                           <div className="min-w-0">
                             <div className="font-display text-base font-bold uppercase text-[#F8FAFC]">
                               {n.title}
@@ -2496,61 +2834,93 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             />
           )}
 
-          {/* TAB 8C: AKUN LEAGUE OPS (SUPER ADMIN ONLY) */}
+          {/* TAB 8C: AKUN SUPER ADMIN & LEAGUE OPS (SUPER ADMIN ONLY) */}
           {activeTab === 'league-ops' && user.role === 'SUPER_ADMIN' && (
             <div className="space-y-6">
               <div className="bg-[#12161F] border border-white/[0.08] rounded-[6px] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div>
                   <div className="font-telemetry text-[11px] font-bold uppercase tracking-[0.12em] text-[#00F0FF]">
-                    Least-Privilege Tournament Operator
+                    Manajemen Otoritas Terpusat
                   </div>
                   <h2 className="mt-1 font-display text-2xl font-bold uppercase text-[#F8FAFC]">
-                    Manajemen Akun League Ops
+                    Manajemen Akun Super Admin &amp; League Ops
                   </h2>
                   <p className="mt-1 text-sm text-[#94A3B8] max-w-2xl">
-                    Operator League Ops hanya memiliki akses ke Tournament Builder, Live Matches &amp;
-                    Auto-Bracket, serta Check-In Roster Squad. Akses pembayaran, scrim, caster,
-                    pengaturan website, SOC, dan audit log ditutup sepenuhnya.
+                    Tambah atau undang <strong className="text-[#FF2E5B]">Super Admin</strong> baru
+                    dengan akses penuh maupun operator <strong className="text-[#00F0FF]">League Ops</strong>{' '}
+                    khusus turnamen langsung dari dashboard tanpa melalui Firebase Console.
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-3 shrink-0">
-                  <div className="px-4 py-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
-                    <div className="font-telemetry text-[10px] uppercase tracking-[0.1em] text-[#94A3B8]">
-                      Akun Aktif
+                  <div className="px-4 py-3 bg-[#0A0C10] border border-[#FF2E5B]/30 rounded-[4px]">
+                    <div className="font-telemetry text-[10px] uppercase tracking-[0.1em] text-[#FF2E5B]">
+                      Super Admin
                     </div>
-                    <div className="mt-0.5 font-display text-2xl font-bold text-[#00F0FF] tabular-nums">
-                      {leagueOpsUsers.length}
+                    <div className="mt-0.5 font-display text-2xl font-bold text-[#F8FAFC] tabular-nums">
+                      {superAdminUsersCount}
                     </div>
                   </div>
-                  <div className="px-4 py-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
-                    <div className="font-telemetry text-[10px] uppercase tracking-[0.1em] text-[#94A3B8]">
-                      Ruang Lingkup
+                  <div className="px-4 py-3 bg-[#0A0C10] border border-[#00F0FF]/30 rounded-[4px]">
+                    <div className="font-telemetry text-[10px] uppercase tracking-[0.1em] text-[#00F0FF]">
+                      League Ops
                     </div>
-                    <div className="mt-0.5 font-display text-sm font-bold uppercase text-[#CCFF00]">
-                      Turnamen Saja
+                    <div className="mt-0.5 font-display text-2xl font-bold text-[#F8FAFC] tabular-nums">
+                      {leagueOpsUsers.length}
                     </div>
                   </div>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-                {/* Create League Ops Operator Form */}
+                {/* Create / Invite Super Admin or League Ops Form */}
                 <form
                   onSubmit={handleCreateLeagueOps}
                   className="xl:col-span-4 bg-[#12161F] border border-white/[0.08] rounded-[6px] p-5 space-y-4"
                 >
                   <div>
                     <h3 className="font-display text-lg font-bold uppercase text-[#F8FAFC]">
-                      Tambah Operator Baru
+                      Tambah / Undang Akun Admin
                     </h3>
                     <p className="text-xs text-[#94A3B8] mt-1">
-                      Kredensial baru langsung aktif dan setiap aksinya tercatat otomatis di Audit Log.
+                      Jika email sudah pernah terdaftar sebagai Tim, perannya langsung dinaikkan. Jika belum, undangan aktif saat login pertama.
                     </p>
                   </div>
 
                   <div>
                     <label className="block font-telemetry text-[11px] uppercase tracking-[0.08em] text-[#94A3B8] mb-1.5">
-                      Nama Operator
+                      Peran Akses
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setInviteAdminRole('SUPER_ADMIN')}
+                        className={`min-h-[40px] px-3 rounded-[4px] border font-telemetry text-[11px] font-bold uppercase flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                          inviteAdminRole === 'SUPER_ADMIN'
+                            ? 'bg-[#FF2E5B]/15 border-[#FF2E5B] text-[#FF2E5B]'
+                            : 'bg-[#0A0C10] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        <Crown className="w-3.5 h-3.5" />
+                        Super Admin
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInviteAdminRole('LEAGUE_OPS')}
+                        className={`min-h-[40px] px-3 rounded-[4px] border font-telemetry text-[11px] font-bold uppercase flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                          inviteAdminRole === 'LEAGUE_OPS'
+                            ? 'bg-[#00F0FF]/15 border-[#00F0FF] text-[#00F0FF]'
+                            : 'bg-[#0A0C10] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        <UserCog className="w-3.5 h-3.5" />
+                        League Ops
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-telemetry text-[11px] uppercase tracking-[0.08em] text-[#94A3B8] mb-1.5">
+                      Nama Lengkap / Label
                     </label>
                     <input
                       type="text"
@@ -2561,7 +2931,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setLeagueOpsName(e.target.value);
                         if (leagueOpsError) setLeagueOpsError('');
                       }}
-                      placeholder="Contoh: Rafi League Ops"
+                      placeholder={inviteAdminRole === 'SUPER_ADMIN' ? 'Contoh: Admin Utama 2' : 'Contoh: Rafi League Ops'}
                       className="w-full px-3.5 py-2.5 bg-[#0A0C10] border border-white/15 rounded-[4px] text-sm text-[#F8FAFC] placeholder:text-[#94A3B8]/50 focus:outline-none focus:border-[#00F0FF]"
                     />
                   </div>
@@ -2578,14 +2948,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setLeagueOpsEmail(e.target.value);
                         if (leagueOpsError) setLeagueOpsError('');
                       }}
-                      placeholder="ops.turnamen@ordal.gg"
+                      placeholder={inviteAdminRole === 'SUPER_ADMIN' ? 'admin2@ordal.gg' : 'ops.turnamen@ordal.gg'}
                       className="w-full px-3.5 py-2.5 bg-[#0A0C10] border border-white/15 rounded-[4px] font-telemetry text-sm text-[#F8FAFC] placeholder:text-[#94A3B8]/50 focus:outline-none focus:border-[#00F0FF]"
                     />
                   </div>
 
-                  <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px] text-xs text-[#94A3B8]">
-                    Operator akan otomatis mendapatkan role <strong className="text-[#00F0FF]">LEAGUE_OPS</strong> saat masuk menggunakan Google Account dengan email di atas.
-                  </div>
+                  {inviteAdminRole === 'SUPER_ADMIN' ? (
+                    <div className="p-3 bg-[#FF2E5B]/10 border border-[#FF2E5B]/35 rounded-[4px] flex items-start gap-2 text-xs text-[#FECDD3] leading-relaxed">
+                      <ShieldAlert className="w-4 h-4 text-[#FF2E5B] shrink-0 mt-0.5" />
+                      <span>
+                        Penerima akan mendapatkan akses penuh <strong className="text-white">SUPER_ADMIN</strong> saat masuk melalui Email &amp; Password (Aktivasi Undangan), Link Email, atau Google.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px] text-xs text-[#94A3B8]">
+                      Operator akan otomatis mendapatkan role <strong className="text-[#00F0FF]">LEAGUE_OPS</strong> saat masuk menggunakan Email &amp; Password (Aktivasi Undangan), Link Email, atau Google dengan email di atas.
+                    </div>
+                  )}
 
                   {leagueOpsError && (
                     <div
@@ -2608,64 +2987,128 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <button
                     type="submit"
                     disabled={creatingLeagueOps}
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 bg-[#00F0FF] text-[#0A0C10] font-display text-sm font-bold uppercase tracking-[0.06em] rounded-[4px] hover:shadow-[0_0_16px_rgba(0,240,255,0.4)] transition-all cursor-pointer disabled:opacity-50"
+                    className={`w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 font-display text-sm font-bold uppercase tracking-[0.06em] rounded-[4px] transition-all cursor-pointer disabled:opacity-50 ${
+                      inviteAdminRole === 'SUPER_ADMIN'
+                        ? 'bg-[#FF2E5B] text-white hover:brightness-110'
+                        : 'bg-[#00F0FF] text-[#0A0C10] hover:shadow-[0_0_16px_rgba(0,240,255,0.4)]'
+                    }`}
                   >
                     <Plus className="w-4 h-4" />
-                    {creatingLeagueOps ? 'Menyimpan Akses...' : 'Undang Operator League Ops'}
+                    {creatingLeagueOps
+                      ? 'Menyimpan Akses...'
+                      : inviteAdminRole === 'SUPER_ADMIN'
+                        ? 'Tambah / Undang Super Admin'
+                        : 'Undang Operator League Ops'}
                   </button>
                 </form>
 
-                {/* Active League Ops Accounts Table */}
+                {/* Active Super Admin & League Ops Accounts Table */}
                 <div className="xl:col-span-8 bg-[#12161F] border border-white/[0.08] rounded-[6px] overflow-hidden">
-                  <div className="px-5 py-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+                  <div className="px-5 py-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h3 className="font-display text-lg font-bold uppercase text-[#F8FAFC]">
-                        Daftar Operator League Ops
+                        Daftar Akun Super Admin &amp; League Ops
                       </h3>
                       <p className="text-xs text-[#94A3B8]">
-                        Operator masuk secara aman melalui Google OAuth menggunakan email terundang.
+                        Masuk melalui Email &amp; Password (Aktivasi Undangan), Link Email, atau Google dengan email terundang.
                       </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'ALL', label: `Semua (${privilegedUsers.length})` },
+                          { id: 'SUPER_ADMIN', label: `Super Admin (${superAdminUsersCount})` },
+                          { id: 'LEAGUE_OPS', label: `League Ops (${leagueOpsUsers.length})` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setAdminRoleFilter(tab.id)}
+                          className={`px-2.5 py-1 rounded-[4px] border font-telemetry text-[10px] font-bold uppercase cursor-pointer transition-colors ${
+                            adminRoleFilter === tab.id
+                              ? 'bg-[#00F0FF]/15 border-[#00F0FF] text-[#00F0FF]'
+                              : 'bg-[#0A0C10] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
-                  {leagueOpsUsers.length === 0 ? (
+                  {filteredPrivilegedUsers.length === 0 ? (
                     <div className="p-10 text-center space-y-2">
                       <UserCog className="w-8 h-8 text-[#94A3B8]/50 mx-auto" />
                       <p className="font-display text-base font-bold uppercase text-[#F8FAFC]">
-                        Belum Ada Akun League Ops
+                        Belum Ada Akun pada Filter Ini
                       </p>
                       <p className="text-xs text-[#94A3B8] max-w-md mx-auto">
-                        Tambahkan operator melalui formulir di samping agar panitia turnamen dapat
-                        mengelola jadwal, skor bracket, dan check-in tanpa akses ke data keuangan.
+                        Tambahkan atau undang Super Admin maupun Operator League Ops melalui formulir di samping.
                       </p>
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse min-w-[600px]">
+                      <table className="w-full text-left border-collapse min-w-[640px]">
                         <thead>
                           <tr className="border-b border-white/[0.08] font-telemetry text-[11px] uppercase tracking-[0.08em] text-[#94A3B8]">
-                            <th className="py-3 px-4">Operator</th>
+                            <th className="py-3 px-4">Akun &amp; Peran</th>
                             <th className="py-3 px-4">Email</th>
                             <th className="py-3 px-4">Dibuat</th>
-                            <th className="py-3 px-4 text-right">Aksi</th>
+                            <th className="py-3 px-4 text-right">Manajemen Akses</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-white/[0.06] text-sm">
-                          {leagueOpsUsers.map((op) => {
+                          {filteredPrivilegedUsers.map((op) => {
                             const isConfirmingDelete = confirmDeleteLeagueOpsId === op.id;
-                            const isPendingInvite = op.id.startsWith('inv-');
+                            const isPendingInvite = Boolean(op.isPendingInvite || op.id.startsWith('inv-'));
+                            const isSelf = op.id === user.id;
+                            const isProtected = Boolean(op.isBootstrapAdmin) || isSelf;
+                            const isBusyRow =
+                              updatingAdminRoleId === op.id || deletingLeagueOpsId === op.id;
+
                             return (
                               <tr key={op.id} className="hover:bg-white/[0.02]">
                                 <td className="py-3.5 px-4">
-                                  <div className="font-display text-sm font-bold uppercase text-[#F8FAFC]">
-                                    {op.displayName}
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-display text-sm font-bold uppercase text-[#F8FAFC]">
+                                      {op.displayName}
+                                    </span>
+                                    {op.isBootstrapAdmin && (
+                                      <span className="px-1.5 py-0.5 rounded-[3px] bg-[#FF2E5B]/15 border border-[#FF2E5B]/45 font-telemetry text-[10px] font-bold text-[#FF2E5B]">
+                                        OWNER UTAMA
+                                      </span>
+                                    )}
+                                    {isSelf && (
+                                      <span className="px-1.5 py-0.5 rounded-[3px] bg-[#00F0FF]/15 border border-[#00F0FF]/45 font-telemetry text-[10px] font-bold text-[#00F0FF]">
+                                        AKUN ANDA
+                                      </span>
+                                    )}
                                   </div>
-                                  <div className="font-telemetry text-[11px] uppercase flex items-center gap-2">
-                                    <span className="text-[#00F0FF]">LEAGUE_OPS</span>
+                                  <div className="font-telemetry text-[11px] uppercase flex flex-wrap items-center gap-2 mt-0.5">
+                                    <span
+                                      className={
+                                        op.role === 'SUPER_ADMIN'
+                                          ? 'text-[#FF2E5B] font-bold'
+                                          : 'text-[#00F0FF] font-bold'
+                                      }
+                                    >
+                                      {op.role}
+                                    </span>
                                     <span className="text-white/25">·</span>
                                     <span className={isPendingInvite ? 'text-[#FACC15]' : 'text-[#CCFF00]'}>
-                                      {isPendingInvite ? 'MENUNGGU GOOGLE LOGIN' : 'GOOGLE VERIFIED'}
+                                      {isPendingInvite ? 'MENUNGGU AKTIVASI LOGIN' : 'TERVERIFIKASI'}
                                     </span>
+                                    {op.role === 'SUPER_ADMIN' && !isPendingInvite && !op.hasAdminMarker && (
+                                      <button
+                                        type="button"
+                                        disabled={isBusyRow}
+                                        onClick={() => void handleSyncPrivilegedMarker(op)}
+                                        className="text-[#FACC15] hover:underline cursor-pointer"
+                                      >
+                                        · Sinkronkan Marker Admin
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                                 <td className="py-3.5 px-4 font-telemetry text-xs text-[#CBD5E1]">
@@ -2682,12 +3125,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </td>
                                 <td className="py-3.5 px-4">
                                   <div className="flex items-center justify-end gap-2">
-                                    {isConfirmingDelete ? (
+                                    {isProtected ? (
+                                      <span className="font-telemetry text-[10px] uppercase text-[#64748B] px-2 py-1">
+                                        Dilindungi
+                                      </span>
+                                    ) : isConfirmingDelete ? (
                                       <div className="inline-flex items-center gap-1.5">
                                         <button
                                           type="button"
-                                          disabled={deletingLeagueOpsId === op.id}
-                                          onClick={() => handleDeleteLeagueOps(op)}
+                                          disabled={isBusyRow}
+                                          onClick={() => void handleDeleteLeagueOps(op)}
                                           className="min-h-[34px] px-3 bg-[#FF2E5B] text-white font-telemetry text-[11px] font-bold uppercase rounded-[4px] cursor-pointer whitespace-nowrap disabled:opacity-50"
                                         >
                                           {deletingLeagueOpsId === op.id ? '...' : 'Konfirmasi'}
@@ -2701,14 +3148,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                         </button>
                                       </div>
                                     ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDeleteLeagueOpsId(op.id)}
-                                        className="inline-flex items-center gap-1.5 min-h-[34px] px-3 border border-[#FF2E5B]/35 text-[#FF2E5B] hover:bg-[#FF2E5B]/15 font-telemetry text-[11px] font-semibold uppercase rounded-[4px] transition-colors cursor-pointer whitespace-nowrap"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                        Hapus
-                                      </button>
+                                      <>
+                                        <select
+                                          aria-label={`Ubah role untuk ${op.email}`}
+                                          disabled={isBusyRow}
+                                          value={op.role}
+                                          onChange={(e) =>
+                                            void handleChangePrivilegedRole(
+                                              op,
+                                              e.target.value as 'SUPER_ADMIN' | 'LEAGUE_OPS' | 'TEAM'
+                                            )
+                                          }
+                                          className="min-h-[34px] px-2.5 bg-[#0A0C10] border border-white/15 focus:border-[#00F0FF] rounded-[4px] font-telemetry text-[11px] font-bold uppercase text-[#F8FAFC] cursor-pointer disabled:opacity-50"
+                                        >
+                                          <option value="SUPER_ADMIN">SUPER_ADMIN</option>
+                                          <option value="LEAGUE_OPS">LEAGUE_OPS</option>
+                                          <option value="TEAM">
+                                            {isPendingInvite ? 'BATALKAN UNDANGAN' : 'TURUNKAN KE TEAM'}
+                                          </option>
+                                        </select>
+                                        <button
+                                          type="button"
+                                          disabled={isBusyRow}
+                                          onClick={() => setConfirmDeleteLeagueOpsId(op.id)}
+                                          className="inline-flex items-center gap-1.5 min-h-[34px] px-3 border border-[#FF2E5B]/35 text-[#FF2E5B] hover:bg-[#FF2E5B]/15 font-telemetry text-[11px] font-semibold uppercase rounded-[4px] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                          Hapus
+                                        </button>
+                                      </>
                                     )}
                                   </div>
                                 </td>
@@ -2739,7 +3207,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {/* TAB 11: INTERACTIVE DATA DASHBOARD */}
           {activeTab === 'analytics' && (
-            <InteractiveDataDashboard db={db} mode="admin" user={user} />
+            <div className="space-y-6">
+              <WeeklyScrimTrendChart scrims={db.scrims || []} />
+              <CasterPerformanceChart casters={db.casters || []} scrims={db.scrims || []} />
+              <InteractiveDataDashboard db={db} mode="admin" user={user} />
+            </div>
           )}
 
         </main>
@@ -3083,13 +3555,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                        Tanggal
+                        Tanggal {modalMode === 'create' ? `(Min. H-${MIN_SCRIM_BOOKING_LEAD_DAYS})` : ''}
                       </label>
-                      <input
-                        type="date"
-                        value={String(formState.date || '2026-11-25')}
-                        onChange={(e) => setFormState({ ...formState, date: e.target.value })}
-                        className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
+                      <ModernDatePicker
+                        compact
+                        minDate={modalMode === 'create' ? getMinScrimBookingDateIso() : undefined}
+                        value={String(formState.date || getMinScrimBookingDateIso())}
+                        ariaLabel="Tanggal Scrim Admin"
+                        onChange={(nextIso) => setFormState({ ...formState, date: nextIso })}
                       />
                     </div>
                     <div>
@@ -3115,6 +3588,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         Caster ORDAL (Max 2 Match/Hari)
                       </label>
                       <select
+                        required
                         value={String(formState.casterId || '')}
                         onChange={(e) => {
                           const cid = e.target.value;
@@ -3122,18 +3596,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           setFormState({
                             ...formState,
                             casterId: cid,
-                            casterName: found ? found.name : 'Tanpa Caster (Self-Hosted)',
+                            casterName: found ? found.name : '',
                             casterRate: found ? found.rateCard : 0,
                           });
                         }}
                         className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
                       >
-                        {(db.casters || []).map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name} ({formatRupiah(c.rateCard)})
+                        {!formState.casterId && (
+                          <option value="" disabled>
+                            Pilih Shoutcaster resmi...
                           </option>
-                        ))}
-                        <option value="">Tanpa Caster (Self-Hosted — Rp 0)</option>
+                        )}
+                        {(db.casters || [])
+                          .filter((c) => c.status !== 'INACTIVE' || c.id === formState.casterId)
+                          .map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({formatRupiah(c.rateCard)})
+                              {c.status === 'INACTIVE' ? ' [NONAKTIF]' : ''}
+                            </option>
+                          ))}
                       </select>
                     </div>
                     <div>
@@ -3153,15 +3634,76 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </select>
                     </div>
                   </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
+                        Kontak Kapten Tim Host (WA/Discord)
+                      </label>
+                      <input
+                        value={String(formState.hostCaptainContact || '')}
+                        onChange={(e) =>
+                          setFormState({ ...formState, hostCaptainContact: e.target.value })
+                        }
+                        placeholder="0812... / Discord: ..."
+                        className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
+                        Kontak Kapten Tim Penantang (Opsional)
+                      </label>
+                      <input
+                        value={String(formState.challengerCaptainContact || '')}
+                        onChange={(e) =>
+                          setFormState({ ...formState, challengerCaptainContact: e.target.value })
+                        }
+                        placeholder="0812... / Discord: ..."
+                        className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
+                      />
+                    </div>
+                  </div>
                   <div>
                     <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                      Roster Inti Host (Pisahkan koma)
+                      Logo Tim Host (Opsional untuk Admin)
                     </label>
-                    <input
-                      value={String(formState.hostRosterCore || '')}
-                      onChange={(e) => setFormState({ ...formState, hostRosterCore: e.target.value })}
-                      className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
-                    />
+                    <div className="flex items-center gap-3">
+                      {(() => {
+                        const safeHostLogo = sanitizeImageSrc(
+                          formState.hostTeamLogo ? String(formState.hostTeamLogo) : null
+                        );
+                        return safeHostLogo ? (
+                          <img
+                            src={safeHostLogo}
+                            alt="Host Logo"
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-[4px] object-cover border border-white/15 bg-[#0A0C10]"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-[4px] border border-dashed border-white/15 bg-[#0A0C10] flex items-center justify-center font-telemetry text-[10px] text-[#64748B]">
+                            LOGO
+                          </div>
+                        );
+                      })()}
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#0A0C10] border border-white/15 rounded-[4px] font-telemetry text-xs text-[#E2E8F0] hover:border-[#00F0FF] cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#00F0FF]" />
+                        {formState.hostTeamLogo ? 'Ganti Logo' : 'Upload Logo Tim'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const dataUrl = await compressImageDataUrl(file);
+                              setFormState((prev) => ({ ...prev, hostTeamLogo: dataUrl }));
+                            } catch {
+                              setModalError('Gagal memproses gambar logo tim.');
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
                   </div>
                 </>
               )}
@@ -3372,16 +3914,65 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         }
                         className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
                       >
-                        <option value="CHECKED IN">CHECKED IN</option>
-                        <option value="PENDING">PENDING</option>
-                        <option value="DISQUALIFIED">DISQUALIFIED</option>
+                        <option value="CHECKED IN">CHECKED IN (DITERIMA)</option>
+                        <option value="PENDING">PENDING (MENUNGGU)</option>
+                        <option value="DISQUALIFIED">DISQUALIFIED (DITOLAK)</option>
                       </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
+                      Logo Tim *
+                    </label>
+                    <div className="flex items-center gap-3 p-2.5 bg-[#0A0C10] border border-white/12 rounded-[4px]">
+                      {(() => {
+                        const safeSquadLogo = sanitizeImageSrc(
+                          formState.logoUrl ? String(formState.logoUrl) : null
+                        );
+                        return safeSquadLogo ? (
+                          <img
+                            src={safeSquadLogo}
+                            alt="Squad Logo"
+                            referrerPolicy="no-referrer"
+                            className="w-11 h-11 rounded-[4px] object-cover border border-white/15 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-[4px] border border-dashed border-white/20 flex items-center justify-center font-telemetry text-[10px] text-[#64748B] shrink-0">
+                            LOGO
+                          </div>
+                        );
+                      })()}
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#12161F] border border-white/15 rounded-[4px] font-telemetry text-xs text-[#F8FAFC] hover:border-[#00F0FF] cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#00F0FF]" />
+                        {formState.logoUrl ? 'Ganti Logo Tim' : 'Upload Logo Tim'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const dataUrl = await compressImageDataUrl(file);
+                              setFormState((prev) => ({ ...prev, logoUrl: dataUrl }));
+                              setModalError('');
+                            } catch {
+                              setModalError('Gagal memproses file logo tim.');
+                            }
+                          }}
+                        />
+                      </label>
+                      {!formState.logoUrl && (
+                        <span className="font-telemetry text-[11px] text-[#64748B]">
+                          Wajib PNG/JPG/WebP
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                        IGN Kapten
+                        IGN Kapten *
                       </label>
                       <input
                         required
@@ -3392,23 +3983,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     <div>
                       <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                        Kontak
+                        Kontak Kapten Tim (WA / Discord) *
                       </label>
                       <input
+                        required
                         value={String(formState.captainContact || '')}
                         onChange={(e) => setFormState({ ...formState, captainContact: e.target.value })}
+                        placeholder="0812... / Discord: ..."
                         className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
                       />
                     </div>
                   </div>
                   <div>
                     <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                      Daftar IGN Roster (Pisahkan koma)
+                      Daftar IGN Roster Tim (Pisahkan koma) *
                     </label>
                     <textarea
+                      required
                       rows={2}
                       value={String(formState.roster || '')}
                       onChange={(e) => setFormState({ ...formState, roster: e.target.value })}
+                      placeholder="Player1, Player2, Player3, Player4, Player5"
                       className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
                     />
                   </div>
@@ -3704,18 +4299,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <div>
                 <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                  Email Google Login Caster
+                  Email Login Caster
                 </label>
                 <input
                   type="email"
                   required
                   value={newCasterEmail}
                   onChange={(e) => setNewCasterEmail(e.target.value)}
-                  placeholder="caster@gmail.com"
+                  placeholder="caster@ordal.gg"
                   className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC] focus:outline-none focus:border-[#00F0FF]"
                 />
                 <p className="mt-1 text-[11px] text-[#94A3B8]">
-                  Caster akan login via Google Sign-In menggunakan email ini.
+                  Caster dapat masuk menggunakan Email &amp; Password (Aktivasi Undangan), Link Email, atau Google dengan email ini.
                 </p>
               </div>
 
@@ -3815,6 +4410,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div>
+                <span className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1.5">
+                  Status Awal Akun
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { id: 'ACTIVE', label: 'Aktif (Siap Booking)' },
+                      { id: 'INACTIVE', label: 'Nonaktif (Ditangguhkan)' },
+                    ] as const
+                  ).map((opt) => {
+                    const selected = newCasterStatus === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setNewCasterStatus(opt.id)}
+                        className={`min-h-[38px] px-3 py-2 rounded-[4px] border font-telemetry text-xs font-bold uppercase transition-colors cursor-pointer ${
+                          selected
+                            ? opt.id === 'INACTIVE'
+                              ? 'bg-[#FF2E5B]/15 border-[#FF2E5B] text-[#FF2E5B]'
+                              : 'bg-[#22C55E]/15 border-[#22C55E] text-[#86EFAC]'
+                            : 'bg-[#0A0C10] border-white/12 text-[#94A3B8] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
                 <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
                   Bio Singkat (Opsional)
                 </label>
@@ -3891,6 +4518,243 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+      {/* DETAIL JADWAL & PAYOUT CASTER (IN-PLACE ADMIN MONITOR) */}
+      {inspectedCaster && (() => {
+        const casterScrims = db.scrims.filter((s) => s.casterId === inspectedCaster.id);
+        const casterWithdrawals = (db.withdrawals || []).filter(
+          (w) => w.casterId === inspectedCaster.id
+        );
+        const approvedCasterScrims = casterScrims.filter(
+          (s) => s.casterApprovalStatus === 'APPROVED' && s.status !== 'CANCELLED'
+        );
+        const totalHakCaster = approvedCasterScrims.reduce((acc, s) => acc + s.casterRate, 0);
+        const totalLobbyFee = approvedCasterScrims.reduce(
+          (acc, s) => acc + (s.platformFee ?? 50000),
+          0
+        );
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A0C10]/85 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setInspectCasterId(null);
+            }}
+          >
+            <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-[#12161F] border border-white/15 rounded-[8px] shadow-2xl">
+              <div className="sticky top-0 z-10 px-6 py-4 bg-[#12161F]/95 backdrop-blur-sm border-b border-white/[0.08] flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-telemetry text-[10px] font-bold uppercase tracking-[0.12em] text-[#00F0FF]">
+                    Monitor Shoutcaster · Internal Admin
+                  </div>
+                  <h3 className="font-display text-xl font-bold uppercase text-[#F8FAFC] flex items-center gap-2">
+                    <span>{inspectedCaster.name}</span>
+                    <CasterBadges
+                      isVerified={inspectedCaster.isVerified}
+                      isTopCaster={inspectedCaster.isTopCaster}
+                      size="xs"
+                    />
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Tutup detail caster"
+                  onClick={() => setInspectCasterId(null)}
+                  className="p-2 text-[#94A3B8] hover:text-[#F8FAFC] rounded-[4px] border border-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-6">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-telemetry text-xs">
+                  <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+                    <div className="text-[10px] text-[#94A3B8] uppercase">Ratecard</div>
+                    <div className="mt-1 font-bold text-[#CCFF00] tabular-nums">
+                      {formatRupiah(inspectedCaster.rateCard)}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+                    <div className="text-[10px] text-[#94A3B8] uppercase">Kuota Harian</div>
+                    <div className="mt-1 font-bold text-[#F8FAFC]">
+                      Maks {inspectedCaster.maxMatchesPerDay || 2} Match
+                    </div>
+                  </div>
+                  <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+                    <div className="text-[10px] text-[#94A3B8] uppercase">Hak Caster</div>
+                    <div className="mt-1 font-bold text-[#00F0FF] tabular-nums">
+                      {formatRupiah(totalHakCaster)}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+                    <div className="text-[10px] text-[#94A3B8] uppercase">Lobby Fee ORDAL</div>
+                    <div className="mt-1 font-bold text-[#F8FAFC] tabular-nums">
+                      {formatRupiah(totalLobbyFee)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3.5 bg-[#0A0C10] border border-white/[0.08] rounded-[4px] space-y-1 font-telemetry text-xs">
+                  <div className="text-[#94A3B8]">
+                    Alias &amp; Game:{' '}
+                    <span className="text-[#F8FAFC]">
+                      {inspectedCaster.alias} · {inspectedCaster.specialtyGames.join(', ')}
+                    </span>
+                  </div>
+                  <div className="text-[#94A3B8]">
+                    Jadwal Day Off:{' '}
+                    <span className="text-[#FF2E5B]">
+                      {inspectedCaster.dayOffDates.length > 0
+                        ? inspectedCaster.dayOffDates.join(', ')
+                        : 'Tidak ada tanggal libur'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Daftar Match Scrim Caster */}
+                <div className="space-y-2.5">
+                  <h4 className="font-display text-sm font-bold uppercase text-[#F8FAFC]">
+                    Jadwal &amp; Riwayat Match Scrim ({casterScrims.length})
+                  </h4>
+                  {casterScrims.length === 0 ? (
+                    <div className="p-4 bg-[#0A0C10] border border-white/[0.06] rounded-[4px] text-xs font-telemetry text-[#94A3B8]">
+                      Belum ada sesi scrim yang ditugaskan kepada caster ini.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      {casterScrims.map((sc) => (
+                        <div
+                          key={sc.id}
+                          className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div>
+                            <div className="font-display text-sm font-bold uppercase text-[#F8FAFC]">
+                              {sc.hostTeamName} vs {sc.challengerTeamName || 'OPEN LOBBY'}
+                            </div>
+                            <div className="font-telemetry text-[11px] text-[#94A3B8]">
+                              {sc.game} · {sc.date} {sc.timeSlot} · Status: {sc.status}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 font-telemetry text-xs">
+                            <span
+                              className={`px-2 py-0.5 rounded-[2px] text-[10px] font-bold uppercase ${
+                                sc.casterApprovalStatus === 'APPROVED'
+                                  ? 'bg-[#00F0FF]/15 text-[#00F0FF]'
+                                  : sc.casterApprovalStatus === 'REJECTED'
+                                    ? 'bg-[#FF2E5B]/15 text-[#FF2E5B]'
+                                    : 'bg-[#FACC15]/15 text-[#FACC15]'
+                              }`}
+                            >
+                              {sc.casterApprovalStatus}
+                            </span>
+                            <span className="font-bold text-[#CCFF00] tabular-nums">
+                              {formatRupiah(sc.casterRate)}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Daftar Withdraw Caster */}
+                <div className="space-y-2.5">
+                  <h4 className="font-display text-sm font-bold uppercase text-[#F8FAFC]">
+                    Riwayat &amp; Permintaan Withdraw ({casterWithdrawals.length})
+                  </h4>
+                  {casterWithdrawals.length === 0 ? (
+                    <div className="p-4 bg-[#0A0C10] border border-white/[0.06] rounded-[4px] text-xs font-telemetry text-[#94A3B8]">
+                      Belum ada pengajuan withdraw dari caster ini.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {casterWithdrawals.map((w) => (
+                        <div
+                          key={w.id}
+                          className="p-3.5 bg-[#0A0C10] border border-white/[0.08] rounded-[4px] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className="font-display text-base font-bold text-[#CCFF00] tabular-nums">
+                                {formatRupiah(w.amount)}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-[2px] font-telemetry text-[10px] font-bold uppercase ${
+                                  w.status === 'PAID'
+                                    ? 'bg-[#00F0FF]/15 text-[#00F0FF]'
+                                    : w.status === 'REJECTED'
+                                      ? 'bg-[#FF2E5B]/15 text-[#FF2E5B]'
+                                      : 'bg-[#FACC15]/15 text-[#FACC15]'
+                                }`}
+                              >
+                                {w.status}
+                              </span>
+                            </div>
+                            <div className="font-telemetry text-xs text-[#CBD5E1]">
+                              {w.bankOrWallet} · {w.accountNumber} ({w.accountName})
+                            </div>
+                            <div className="font-telemetry text-[11px] text-[#94A3B8]">
+                              Diajukan: {w.requestedAt}
+                              {w.processedAt ? ` · Diproses: ${w.processedAt}` : ''}
+                            </div>
+                          </div>
+
+                          {w.status === 'PENDING' && (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busyId === w.id}
+                                onClick={async () => {
+                                  setBusyId(w.id);
+                                  try {
+                                    await api.updateWithdrawalStatus(w.id, 'PAID');
+                                    await onRefresh();
+                                    onNotify(
+                                      `Withdraw ${w.casterName} (${formatRupiah(w.amount)}) ditandai PAID.`
+                                    );
+                                  } catch (err) {
+                                    onNotify(err instanceof Error ? err.message : 'Gagal memperbarui status withdraw.');
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                className="px-3 py-1.5 bg-[#00F0FF] text-[#0A0C10] font-telemetry text-[11px] font-bold uppercase rounded-[4px] cursor-pointer disabled:opacity-50"
+                              >
+                                Tandai PAID
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === w.id}
+                                onClick={async () => {
+                                  setBusyId(w.id);
+                                  try {
+                                    await api.updateWithdrawalStatus(w.id, 'REJECTED');
+                                    await onRefresh();
+                                    onNotify(`Withdraw ${w.casterName} ditolak.`);
+                                  } catch (err) {
+                                    onNotify(err instanceof Error ? err.message : 'Gagal menolak withdraw.');
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                className="px-3 py-1.5 border border-[#FF2E5B]/60 text-[#FF2E5B] font-telemetry text-[11px] font-bold uppercase rounded-[4px] hover:bg-[#FF2E5B]/10 cursor-pointer disabled:opacity-50"
+                              >
+                                Tolak
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
         categoryLabel={
@@ -3902,9 +4766,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ? 'Pertandingan'
                 : deleteTarget?.tab === 'squads'
                   ? 'Squad'
-                  : 'Berita'
+                  : deleteTarget?.tab === 'casters'
+                    ? 'Akun Shoutcaster'
+                    : 'Berita'
         }
         itemName={deleteTarget?.label || ''}
+        warningText={
+          deleteTarget?.tab === 'casters'
+            ? 'Profil Shoutcaster, undangan login, serta akun akses Dashboard Caster untuk talent ini akan dihapus permanen. Data histori scrim dan payout tetap tersimpan untuk arsip.'
+            : undefined
+        }
         deleting={deletingTarget}
         onCancel={() => {
           if (!deletingTarget) setDeleteTarget(null);

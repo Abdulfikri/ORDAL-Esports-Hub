@@ -9,6 +9,7 @@ import {
   Power,
   RefreshCw,
   Search,
+  Send,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -23,6 +24,8 @@ import type {
   SocOverviewResponse,
   SocPolicy,
   SocSeverity,
+  SocWebhookStatusResponse,
+  SocWebhookTestResponse,
 } from '../types';
 import { TwoFactorManagerCard } from './TwoFactorManagerCard';
 
@@ -78,11 +81,21 @@ export const SocSecurityPanel: React.FC<SocSecurityPanelProps> = ({
   const [blockReasonInput, setBlockReasonInput] = useState('');
   const [blockDurationInput, setBlockDurationInput] = useState<string>('60');
 
+  // incident.io / SOC alert webhook status & test result
+  const [webhookStatus, setWebhookStatus] = useState<SocWebhookStatusResponse | null>(null);
+  const [lastIncidentTest, setLastIncidentTest] = useState<SocWebhookTestResponse | null>(null);
+
   const fetchOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.getSocOverview();
+      const [res, whStatus] = await Promise.all([
+        api.getSocOverview(),
+        api.getSocWebhookStatus().catch(() => null),
+      ]);
       setData(res);
+      if (whStatus) {
+        setWebhookStatus(whStatus);
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal memuat data SOC Security.');
     } finally {
@@ -197,7 +210,10 @@ export const SocSecurityPanel: React.FC<SocSecurityPanelProps> = ({
     try {
       const res = await api.revokeAllOtherSocSessions();
       await fetchOverview();
-      onNotify(`Kill Switch aktif: ${res.revokedCount} sesi pengguna lain berhasil dicabut.`);
+      onNotify(
+        ('message' in res && typeof res.message === 'string' && res.message) ||
+          `Kill Switch aktif: ${res.revokedCount} sesi pengguna lain berhasil dicabut.`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal mencabut sesi aktif.');
     } finally {
@@ -213,6 +229,22 @@ export const SocSecurityPanel: React.FC<SocSecurityPanelProps> = ({
       onNotify(res.message);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal menjalankan SOC Self-Test.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTestIncidentIo = async (action: 'firing' | 'resolved') => {
+    setBusyAction(`incident-io-${action}`);
+    try {
+      const targetEventId =
+        action === 'resolved' && lastIncidentTest?.event?.id ? lastIncidentTest.event.id : undefined;
+      const res = await api.testIncidentIoAlert(action, targetEventId);
+      setLastIncidentTest(res);
+      await fetchOverview();
+      onNotify(res.message);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal menguji integrasi alert incident.io.');
     } finally {
       setBusyAction(null);
     }
@@ -471,6 +503,113 @@ export const SocSecurityPanel: React.FC<SocSecurityPanelProps> = ({
         }}
         onNotify={onNotify}
       />
+
+      {/* incident.io Real-Time Alert Integration & Verification */}
+      <div className="p-5 bg-[#12161F] border border-white/[0.08] rounded-[6px] space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Send className="w-4 h-4 text-[#00F0FF]" />
+              <h2 className="font-display text-lg font-bold uppercase text-[#F8FAFC]">
+                Integrasi Alert incident.io &amp; Webhook SIEM
+              </h2>
+              <span
+                className={`px-2 py-0.5 border rounded-[3px] font-telemetry text-[10px] font-bold uppercase ${
+                  webhookStatus?.configured
+                    ? 'bg-[#CCFF00]/15 border-[#CCFF00]/40 text-[#CCFF00]'
+                    : 'bg-[#FACC15]/15 border-[#FACC15]/40 text-[#FACC15]'
+                }`}
+              >
+                {webhookStatus?.configured
+                  ? `TERHUBUNG (${webhookStatus.provider.toUpperCase()})`
+                  : 'BELUM DIKONFIGURASI DI SECRETS'}
+              </span>
+            </div>
+            <p className="text-xs text-[#94A3B8]">
+              Insiden <span className="text-[#F8FAFC] font-semibold">HIGH / CRITICAL</span> dikirim otomatis ke{' '}
+              <span className="font-telemetry text-[#00F0FF]">incident.io HTTP Alert Source</span> dengan{' '}
+              <span className="font-telemetry">deduplication_key</span> dan auto-resolve saat status insiden diubah ke RESOLVED.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => handleTestIncidentIo('firing')}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] bg-[#F97316]/15 border border-[#F97316]/55 text-[#F97316] hover:bg-[#F97316]/25 font-telemetry text-xs font-bold uppercase rounded-[4px] transition-colors cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              Test Alert Firing
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => handleTestIncidentIo('resolved')}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] bg-[#CCFF00]/12 border border-[#CCFF00]/50 text-[#CCFF00] hover:bg-[#CCFF00]/20 font-telemetry text-xs font-bold uppercase rounded-[4px] transition-colors cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Test Alert Resolved
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 font-telemetry text-xs">
+          <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+            <div className="text-[10px] uppercase text-[#94A3B8]">Target Host Server</div>
+            <div className="mt-1 font-bold text-[#F8FAFC] truncate">
+              {webhookStatus?.targetHost || 'Belum diset'}
+            </div>
+          </div>
+          <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+            <div className="text-[10px] uppercase text-[#94A3B8]">Autentikasi Token</div>
+            <div className="mt-1 font-bold text-[#00F0FF]">
+              {webhookStatus?.hasBearerToken
+                ? 'Authorization: Bearer (Server Secret)'
+                : webhookStatus?.hasTokenInUrl
+                  ? 'Query Token (?token=...)'
+                  : 'Belum ada token aktif'}
+            </div>
+          </div>
+          <div className="p-3 bg-[#0A0C10] border border-white/[0.08] rounded-[4px]">
+            <div className="text-[10px] uppercase text-[#94A3B8]">Konfigurasi Server (Secrets)</div>
+            <div className="mt-1 text-[11px] text-[#CBD5E1] truncate">
+              INCIDENT_IO_ALERT_URL / INCIDENT_IO_ALERT_TOKEN
+            </div>
+          </div>
+        </div>
+
+        {lastIncidentTest && (
+          <div className="p-3.5 bg-[#0A0C10] border border-white/10 rounded-[5px] space-y-2 font-telemetry text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`px-2 py-0.5 rounded-[3px] text-[10px] font-bold uppercase ${
+                    lastIncidentTest.delivered
+                      ? 'bg-[#CCFF00]/20 text-[#CCFF00]'
+                      : 'bg-[#FACC15]/20 text-[#FACC15]'
+                  }`}
+                >
+                  {lastIncidentTest.delivered ? 'TERKIRIM' : 'DIAGNOSTIK LOKAL'}
+                </span>
+                <span className="text-[#94A3B8]">
+                  Status: <strong className="text-[#F8FAFC]">{lastIncidentTest.alertStatus}</strong>
+                </span>
+                <span className="text-[#94A3B8]">
+                  Dedup Key: <strong className="text-[#00F0FF]">{lastIncidentTest.deduplicationKey}</strong>
+                </span>
+                {lastIncidentTest.statusCode !== null && (
+                  <span className="text-[#94A3B8]">
+                    HTTP: <strong className="text-[#F8FAFC]">{lastIncidentTest.statusCode}</strong> (
+                    {lastIncidentTest.latencyMs}ms)
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="text-[#CBD5E1]">{lastIncidentTest.message}</div>
+          </div>
+        )}
+      </div>
 
       {/* Production Security Readiness Checklist */}
       {data.productionChecklist && data.productionChecklist.length > 0 && (

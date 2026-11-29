@@ -152,6 +152,41 @@ for (const collectionPath of Object.keys(blueprint.firestore)) {
   );
 }
 
+assert.match(rules, /match \/scrimContacts\/\{contactId\}/);
+assert.match(rules, /isValidScrimContact\(incoming\(\)\)/);
+const scrimContactsBlock = rules.match(/match \/scrimContacts\/\{contactId\}[\s\S]*?\n    \}/)?.[0] || '';
+assert.ok(scrimContactsBlock.length > 0);
+assert.doesNotMatch(scrimContactsBlock, /allow list:\s*if\s*true/);
+assert.match(rules, /function isActiveCaster\(casterId\)/);
+assert.match(rules, /isActiveCaster\(existing\(\)\.casterId\)/);
+assert.match(rules, /incoming\(\)\.category == 'SCRIM_REFUND'/);
+assert.match(rules, /match \/notifications\/\{notificationId\}/);
+assert.match(rules, /isValidNotification\(incoming\(\)\)/);
+const notificationsBlock = rules.match(/match \/notifications\/\{notificationId\}[\s\S]*?\n    \}/)?.[0] || '';
+assert.ok(notificationsBlock.length > 0);
+assert.doesNotMatch(notificationsBlock, /allow list:\s*if\s*true/);
+assert.match(notificationsBlock, /resource\.data\.recipientUid == request\.auth\.uid/);
+assert.match(notificationsBlock, /affectedKeys\(\)\.hasOnly\(\['read', 'readAt'\]\)/);
+const adminsBlock = rules.match(/match \/admins\/\{userId\}[\s\S]*?\n    \}/)?.[0] || '';
+assert.ok(adminsBlock.length > 0);
+assert.match(adminsBlock, /allow update:\s*if/);
+assert.match(adminsBlock, /allow delete:\s*if/);
+assert.match(adminsBlock, /existing\(\)\.email\.lower\(\) != 'abdulfikri29@gmail\.com'/);
+assert.match(rules, /function isOptNonNegNum\(data, key\)/);
+assert.match(rules, /data\.dayOffSlots\.size\(\) <= 120/);
+assert.match(rules, /data\.rescheduleProposal\.size\(\) <= 15/);
+assert.match(rules, /data\.payload\.size\(\) <= 50/);
+assert.match(rules, /incoming\(\)\.challengerApplications\.size\(\) == existing\(\)\.challengerApplications\.size\(\) \+ 1/);
+assert.match(rules, /'rateCard', 'specialtyGames', 'ownerUid'/);
+assert.match(rules, /existing\(\)\.hostPaid == false &&[\s\S]*existing\(\)\.challengerPaid == false/);
+assert.match(rules, /incoming\(\)\.checkInStatus == 'PENDING'/);
+assert.match(rules, /incoming\(\)\.totalCost == incoming\(\)\.casterRate \+ incoming\(\)\.platformFee/);
+assert.match(rules, /incoming\(\)\.amount >= 10000/);
+assert.match(rules, /paymentId == 'pay-' \+ incoming\(\)\.scrimId \+ '-' \+ incoming\(\)\.scrimSide/);
+assert.match(rules, /paymentId == 'pay-rfd-' \+ incoming\(\)\.scrimId \+ '-' \+ incoming\(\)\.scrimSide/);
+assert.match(rules, /incoming\(\)\.baseAmount == existing\(\)\.baseAmount/);
+assert.match(rules, /incoming\(\)\.rescheduleProposal\.status in \['ACCEPTED', 'DECLINED'\]/);
+
 for (const testCase of dirtyDozen) {
   testCase.assertDeniedByBlueprintAndRules();
   console.log(`PASS: ${testCase.name}`);

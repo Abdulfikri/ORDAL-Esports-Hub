@@ -9,12 +9,18 @@
    - `/payments/{paymentId}` and `/withdrawals/{withdrawalId}` are restricted to `ownerUid` / `casterUid` or `SUPER_ADMIN`.
    - `/ledger/{ledgerId}`, `/auditLogs/{logId}`, `/socEvents/{eventId}`, `/socBlockedIps/{ipId}`, and `/socSettings/{settingId}` are restricted exclusively to `SUPER_ADMIN`.
    - Public `/scrims/{scrimId}` and `/squads/{squadId}` strip email/phone PII completely.
-5. **Path Hardening & Volumetric Bounds**: All single-document operations (`get`, `create`, `update`, `delete`) validate `isValidId(docId)` (`^[a-zA-Z0-9_\\-]+$`, max 128 chars). Every string and array validates `.size()` bounds.
-6. **Immutability & Terminal Locking**:
+5. **Path Hardening & Volumetric Bounds**: All single-document operations (`get`, `create`, `update`, `delete`) validate `isValidId(docId)` (`^[a-zA-Z0-9_\\-]+$`, max 128 chars). Every string, array, and map (`dayOffSlots <= 120`, `rescheduleProposal <= 15`, `settings.payload <= 50`) validates `.size()` bounds, and numeric amounts/fees/scores require `>= 0`.
+6. **Immutability, Append-Only & Terminal Locking**:
    - `auditLogs` are append-only (`allow update, delete: if false;`).
-   - `scrims` in `CANCELLED` status and `payments` in `VERIFIED` status cannot be mutated by non-admin users.
-   - `users.uid`, `users.email`, `users.role`, `squads.ownerUid`, `payments.ownerUid`, and `withdrawals.casterUid` are immutable after creation.
-7. **Atomicity on Squad Registration**: Creating `/squads/{squadId}` by a team checks `exists(/databases/$(database)/documents/tournaments/$(incoming().tournamentId))` and enforces atomic `/squadsPrivate/{squadId}` creation via `existsAfter`.
+   - `scrims` `challengerApplications` during Action 1 (`OPEN_LOBBY` challenge) is append-only (`size() == existing.size() + 1`), preventing rival team deletion or overwrite.
+   - `scrims` in `CANCELLED` status and `payments` in `VERIFIED` or `EXPIRED` status cannot be mutated by non-admin users.
+   - `users.uid`, `users.email`, `users.role`, `squads.ownerUid`, `payments.ownerUid`, `payments.baseAmount`, `payments.idempotencyKey`, and `withdrawals.casterUid` are immutable after creation.
+7. **Atomicity & Integrity on Squads, Scrims, Withdrawals & Payments**:
+   - Creating `/squads/{squadId}` by a team checks `exists(/databases/$(database)/documents/tournaments/$(incoming().tournamentId))`, enforces `checkInStatus == 'PENDING'`, and enforces atomic `/squadsPrivate/{squadId}` creation via `existsAfter`.
+   - Creating `/scrims/{scrimId}` by a team enforces `totalCost == casterRate + platformFee`, `splitCostPerTeam` half-split parity, `casterApprovalStatus == 'PENDING'`, and exact match against the active caster's `rateCard`.
+   - Responding to a `PENDING` `rescheduleProposal` strictly binds `date`/`timeSlot` updates to `proposedDate`/`proposedTimeSlot` (`Action 3b`), while host slot mutations (`Action 2`) require both sides unpaid and challenger cancel/refund (`Action 3`) requires `casterApprovalStatus == 'REJECTED'`.
+   - Creating `/withdrawals/{withdrawalId}` enforces `amount >= 10000` and non-`INACTIVE` caster ownership.
+   - Creating `/payments/{paymentId}` binds deterministic IDs (`pay-{scrimId}-{side}` / `pay-rfd-{scrimId}-{side}`), exact `splitCostPerTeam`, and side-matched `ownerUid`; updating `/payments/{paymentId}` locks `baseAmount`, validates `amount == baseAmount + gatewayFee`, enforces non-shrinking `history`, and requires `referenceCode` or `gatewayOrderId` (`>= 4` chars) on `PENDING_VALIDATION`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Expected: `PERMISSION_DENIED`)
 1. **Self-Role Escalation on Registration**: `TEAM` user writes `/users/{uid}` with `{ uid, email, displayName: "Attacker", role: "SUPER_ADMIN", createdAt }`.

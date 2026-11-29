@@ -54,6 +54,12 @@ service cloud.firestore {
       return hasUserProfile() && userRole() == 'CASTER';
     }
 
+    function isActiveCaster(casterId) {
+      return isValidId(casterId) &&
+        exists(/databases/$(database)/documents/casters/$(casterId)) &&
+        get(/databases/$(database)/documents/casters/$(casterId)).data.status == 'ACTIVE';
+    }
+
     function isOpsOrAdmin() {
       return isAdmin() || isLeagueOps();
     }
@@ -72,6 +78,10 @@ service cloud.firestore {
 
     function isOptNum(data, key) {
       return !(key in data) || (data[key] is number);
+    }
+
+    function isOptNonNegNum(data, key) {
+      return !(key in data) || (data[key] is number && data[key] >= 0);
     }
 
     function isOptBool(data, key) {
@@ -186,10 +196,11 @@ service cloud.firestore {
 
     function isValidSquad(data) {
       return data.keys().hasAll(['id', 'name', 'tag', 'tournamentId', 'captainIgn', 'roster', 'seed', 'checkInStatus', 'registeredAt', 'ownerUid']) &&
-        data.keys().hasOnly(['id', 'name', 'tag', 'tournamentId', 'captainIgn', 'roster', 'seed', 'checkInStatus', 'registeredAt', 'ownerUid']) &&
+        data.keys().hasOnly(['id', 'name', 'tag', 'logoUrl', 'tournamentId', 'captainIgn', 'roster', 'seed', 'checkInStatus', 'registeredAt', 'ownerUid']) &&
         isValidId(data.id) &&
         isNonEmptyStr(data.name, 100) &&
         isNonEmptyStr(data.tag, 12) &&
+        isOptStr(data, 'logoUrl', 600000) &&
         isValidId(data.tournamentId) &&
         isNonEmptyStr(data.captainIgn, 80) &&
         isBoundedStrList(data.roster, 12) &&
@@ -233,7 +244,7 @@ service cloud.firestore {
         data.rateCard is number && data.rateCard >= 0 &&
         data.maxMatchesPerDay is number && data.maxMatchesPerDay >= 1 && data.maxMatchesPerDay <= 20 &&
         isBoundedStrList(data.dayOffDates, 120) &&
-        (!( 'dayOffSlots' in data ) || data.dayOffSlots is map) &&
+        (!( 'dayOffSlots' in data ) || (data.dayOffSlots is map && data.dayOffSlots.size() <= 120)) &&
         data.bio is string && data.bio.size() <= 1000 &&
         data.status in ['ACTIVE', 'INACTIVE'] &&
         isOptBool(data, 'isVerified') &&
@@ -285,14 +296,29 @@ service cloud.firestore {
         data.hostPaid is bool &&
         data.challengerPaid is bool &&
         isOptStr(data, 'paymentDeadlineAt', 64) &&
-        isOptNum(data, 'hostScore') &&
-        isOptNum(data, 'challengerScore') &&
+        isOptNonNegNum(data, 'hostScore') &&
+        isOptNonNegNum(data, 'challengerScore') &&
         (!( 'winnerSide' in data ) || data.winnerSide in ['host', 'challenger', 'draw']) &&
         isOptBool(data, 'resultRecorded') &&
         isOptStr(data, 'youtubeStreamUrl', 500) &&
-        (!( 'rescheduleProposal' in data ) || data.rescheduleProposal is map) &&
+        (!( 'rescheduleProposal' in data ) || (data.rescheduleProposal is map && data.rescheduleProposal.size() <= 15)) &&
         (!( 'refundRequests' in data ) || (data.refundRequests is list && data.refundRequests.size() <= 10 && (data.refundRequests.size() == 0 || data.refundRequests[0] is map))) &&
         isNonEmptyStr(data.createdAt, 64);
+    }
+
+    function isValidScrimContact(data) {
+      return data.keys().hasAll(['id', 'scrimId', 'side', 'ownerUid', 'hostUserId', 'captainContact', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'scrimId', 'side', 'ownerUid', 'hostUserId', 'challengerUserId', 'casterUid', 'applicationId', 'captainContact', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.scrimId) &&
+        data.side in ['host', 'challenger', 'applicant'] &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.hostUserId) &&
+        isOptStr(data, 'challengerUserId', 128) &&
+        isOptStr(data, 'casterUid', 128) &&
+        isOptStr(data, 'applicationId', 128) &&
+        isNonEmptyStr(data.captainContact, 120) &&
+        isNonEmptyStr(data.updatedAt, 64);
     }
 
     function isValidWithdrawal(data) {
@@ -340,10 +366,10 @@ service cloud.firestore {
         isOptStr(data, 'payerEmail', 200) &&
         isNonEmptyStr(data.receiverName, 120) &&
         data.amount is number && data.amount >= 0 &&
-        isOptNum(data, 'baseAmount') &&
-        isOptNum(data, 'gatewayFee') &&
-        isOptNum(data, 'casterFeeShare') &&
-        isOptNum(data, 'platformFeeShare') &&
+        isOptNonNegNum(data, 'baseAmount') &&
+        isOptNonNegNum(data, 'gatewayFee') &&
+        isOptNonNegNum(data, 'casterFeeShare') &&
+        isOptNonNegNum(data, 'platformFeeShare') &&
         data.lineItems is list && data.lineItems.size() <= 20 && (data.lineItems.size() == 0 || data.lineItems[0] is map) &&
         isOptStr(data, 'paymentMethod', 64) &&
         isOptStr(data, 'gatewayProvider', 64) &&
@@ -389,6 +415,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'payload', 'updatedAt']) &&
         isValidId(data.id) &&
         data.payload is map &&
+        data.payload.size() <= 50 &&
         isNonEmptyStr(data.updatedAt, 64);
     }
 
@@ -452,6 +479,34 @@ service cloud.firestore {
         data.alertOnRbacViolation is bool;
     }
 
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'id', 'recipientUid', 'type', 'decision', 'title', 'message',
+          'tournamentId', 'tournamentName', 'squadId', 'squadName', 'squadTag',
+          'read', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'recipientUid', 'type', 'decision', 'title', 'message',
+          'tournamentId', 'tournamentName', 'squadId', 'squadName', 'squadTag',
+          'note', 'read', 'createdAt', 'readAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.recipientUid) &&
+        data.type in ['TOURNAMENT_REGISTRATION_APPROVED', 'TOURNAMENT_REGISTRATION_REJECTED'] &&
+        data.decision in ['DITERIMA', 'DITOLAK'] &&
+        isNonEmptyStr(data.title, 160) &&
+        isNonEmptyStr(data.message, 600) &&
+        isValidId(data.tournamentId) &&
+        isNonEmptyStr(data.tournamentName, 160) &&
+        isValidId(data.squadId) &&
+        isNonEmptyStr(data.squadName, 100) &&
+        isNonEmptyStr(data.squadTag, 16) &&
+        isOptStr(data, 'note', 400) &&
+        data.read is bool &&
+        isNonEmptyStr(data.createdAt, 64) &&
+        isOptStr(data, 'readAt', 64);
+    }
+
     // =========================================================================
     // Collection Rules (Pillar 1-8 Enforced)
     // =========================================================================
@@ -469,9 +524,20 @@ service cloud.firestore {
         incoming().uid == userId &&
         (
           isAdmin() ||
-          (isOwner(userId) && isBootstrapAdmin())
+          (isOwner(userId) && isBootstrapAdmin()) ||
+          (
+            isOwner(userId) &&
+            incoming().email.lower() == request.auth.token.email.lower() &&
+            exists(/databases/$(database)/documents/users/$(userId)) &&
+            get(/databases/$(database)/documents/users/$(userId)).data.role == 'SUPER_ADMIN' &&
+            get(/databases/$(database)/documents/users/$(userId)).data.email.lower() == request.auth.token.email.lower()
+          )
         );
-      allow update, delete: if isValidId(userId) && isAdmin() && isValidAdminMarker(incoming());
+      allow update: if isValidId(userId) && isAdmin() && isValidAdminMarker(incoming());
+      allow delete: if isValidId(userId) &&
+        isAdmin() &&
+        userId != request.auth.uid &&
+        existing().email.lower() != 'abdulfikri29@gmail.com';
     }
 
     match /roleInvites/{inviteId} {
@@ -527,7 +593,10 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'teamProfile'])
           )
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) &&
+        isAdmin() &&
+        userId != request.auth.uid &&
+        existing().email.lower() != 'abdulfikri29@gmail.com';
     }
 
     match /tournaments/{tournamentId} {
@@ -565,7 +634,10 @@ service cloud.firestore {
         existsAfter(/databases/$(database)/documents/squadsPrivate/$(squadId)) &&
         (
           isOpsOrAdmin() ||
-          incoming().ownerUid == request.auth.uid
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().checkInStatus == 'PENDING'
+          )
         );
       allow update: if isValidId(squadId) &&
         isValidSquad(incoming()) &&
@@ -613,8 +685,14 @@ service cloud.firestore {
           isAdmin() ||
           (
             isCasterRole() &&
+            existing().status == 'ACTIVE' &&
             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.casterId == casterId &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['dayOffDates', 'dayOffSlots', 'bio', 'status', 'maxMatchesPerDay'])
+            (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid) &&
+            (!('ownerUid' in incoming()) || ('ownerUid' in existing()) || incoming().ownerUid == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'dayOffDates', 'dayOffSlots', 'bio', 'maxMatchesPerDay',
+              'rateCard', 'specialtyGames', 'ownerUid'
+            ])
           )
         );
       allow delete: if isValidId(casterId) && isAdmin();
@@ -633,7 +711,19 @@ service cloud.firestore {
             incoming().hostUserId == request.auth.uid &&
             incoming().hostPaid == false &&
             incoming().challengerPaid == false &&
-            incoming().status in ['OPEN_LOBBY', 'WAITING_APPROVAL']
+            incoming().status in ['OPEN_LOBBY', 'WAITING_APPROVAL'] &&
+            incoming().casterApprovalStatus == 'PENDING' &&
+            (!('challengerApplications' in incoming()) || incoming().challengerApplications.size() == 0) &&
+            incoming().totalCost == incoming().casterRate + incoming().platformFee &&
+            incoming().splitCostPerTeam * 2 >= incoming().totalCost - 1 &&
+            incoming().splitCostPerTeam * 2 <= incoming().totalCost + 1 &&
+            (
+              incoming().casterId == 'none' ||
+              (
+                isActiveCaster(incoming().casterId) &&
+                incoming().casterRate == get(/databases/$(database)/documents/casters/$(incoming().casterId)).data.rateCard
+              )
+            )
           )
         );
       allow update: if isValidId(scrimId) &&
@@ -646,43 +736,171 @@ service cloud.firestore {
           (
             existing().status != 'CANCELLED' &&
             (
-              // Action 1: Team challenges an OPEN_LOBBY scrim
+              // Action 1: Team challenges an OPEN_LOBBY scrim (append-only application)
               (
                 existing().mode == 'OPEN_LOBBY' &&
                 existing().status == 'OPEN_LOBBY' &&
-                existing().hostUserId != request.auth.uid &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['challengerApplications'])
+                (!('hostUserId' in existing()) || existing().hostUserId != request.auth.uid) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['challengerApplications']) &&
+                (
+                  (!('challengerApplications' in existing()) && incoming().challengerApplications.size() == 1) ||
+                  ('challengerApplications' in existing() && incoming().challengerApplications.size() == existing().challengerApplications.size() + 1)
+                )
               ) ||
-              // Action 2: Host selects/rejects a challenger or cancels/releases before confirmation
+              // Action 2: Host selects/rejects a challenger or cancels before any payment is made
               (
                 existing().hostUserId == request.auth.uid &&
+                existing().hostPaid == false &&
+                existing().challengerPaid == false &&
+                incoming().hostPaid == false &&
+                incoming().challengerPaid == false &&
                 incoming().status in ['OPEN_LOBBY', 'WAITING_APPROVAL', 'AWAITING_PAYMENT', 'CANCELLED'] &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'challengerApplications', 'challengerUserId', 'challengerTeamName', 'challengerTeamLogo',
                   'challengerRosterCore', 'challengerRosterSub', 'status', 'casterApprovalStatus',
-                  'paymentDeadlineAt', 'rescheduleProposal', 'refundRequests'
+                  'paymentDeadlineAt', 'refundRequests'
                 ])
               ) ||
-              // Action 3: Assigned challenger responds to reschedule or requests refund/cancel
+              // Action 2b: Host releases an unpaid scrim slot back to OPEN_LOBBY
               (
-                'challengerUserId' in existing() &&
-                existing().challengerUserId == request.auth.uid &&
-                incoming().status in [existing().status, 'CANCELLED'] &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rescheduleProposal', 'refundRequests'])
+                existing().hostUserId == request.auth.uid &&
+                existing().hostPaid == false &&
+                existing().challengerPaid == false &&
+                incoming().hostPaid == false &&
+                incoming().challengerPaid == false &&
+                incoming().mode == 'OPEN_LOBBY' &&
+                incoming().status == 'OPEN_LOBBY' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'mode', 'status', 'hostPaid', 'challengerPaid',
+                  'challengerUserId', 'challengerTeamName', 'challengerTeamLogo',
+                  'challengerRosterCore', 'challengerRosterSub', 'challengerApplications',
+                  'casterApprovalStatus', 'paymentDeadlineAt'
+                ])
               ) ||
-              // Action 4: Assigned caster approves/rejects, proposes reschedule, or updates stream link
+              // Action 3: Host or assigned challenger cancels & records refund only when caster rejected
+              (
+                existing().casterApprovalStatus == 'REJECTED' &&
+                (
+                  existing().hostUserId == request.auth.uid ||
+                  ('challengerUserId' in existing() && existing().challengerUserId == request.auth.uid)
+                ) &&
+                incoming().status == 'CANCELLED' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'refundRequests'])
+              ) ||
+              // Action 3b: Host or assigned challenger responds to a PENDING caster reschedule proposal
+              (
+                'rescheduleProposal' in existing() &&
+                existing().rescheduleProposal.status == 'PENDING' &&
+                (
+                  existing().hostUserId == request.auth.uid ||
+                  ('challengerUserId' in existing() && existing().challengerUserId == request.auth.uid)
+                ) &&
+                'rescheduleProposal' in incoming() &&
+                incoming().rescheduleProposal.status in ['ACCEPTED', 'DECLINED'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['rescheduleProposal', 'date', 'timeSlot']) &&
+                (
+                  (
+                    incoming().rescheduleProposal.status == 'DECLINED' &&
+                    incoming().date == existing().date &&
+                    incoming().timeSlot == existing().timeSlot
+                  ) ||
+                  (
+                    incoming().rescheduleProposal.status == 'ACCEPTED' &&
+                    incoming().date == existing().rescheduleProposal.proposedDate &&
+                    incoming().timeSlot == existing().rescheduleProposal.proposedTimeSlot
+                  )
+                )
+              ) ||
+              // Action 4: Assigned active caster approves/rejects, proposes reschedule, or updates stream link
               (
                 isCasterRole() &&
+                isActiveCaster(existing().casterId) &&
                 get(/databases/$(database)/documents/users/$(request.auth.uid)).data.casterId == existing().casterId &&
-                incoming().status in [existing().status, 'AWAITING_PAYMENT', 'CANCELLED'] &&
+                (
+                  incoming().status == existing().status ||
+                  incoming().status == 'CANCELLED' ||
+                  (existing().status == 'WAITING_APPROVAL' && incoming().status == 'AWAITING_PAYMENT')
+                ) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'status', 'casterApprovalStatus', 'paymentDeadlineAt', 'rescheduleProposal', 'youtubeStreamUrl'
                 ])
               )
             )
+          ) ||
+          // Action 5: Host or assigned challenger records a masked refund summary on an already-cancelled scrim
+          (
+            existing().status == 'CANCELLED' &&
+            incoming().status == 'CANCELLED' &&
+            (
+              existing().hostUserId == request.auth.uid ||
+              ('challengerUserId' in existing() && existing().challengerUserId == request.auth.uid)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['refundRequests'])
           )
         );
       allow delete: if isValidId(scrimId) && isAdmin();
+    }
+
+    match /scrimContacts/{contactId} {
+      allow get: if isValidId(contactId) && (
+        isAdmin() ||
+        (
+          isSignedIn() && (
+            existing().ownerUid == request.auth.uid ||
+            existing().hostUserId == request.auth.uid ||
+            ('challengerUserId' in existing() && existing().challengerUserId == request.auth.uid) ||
+            ('casterUid' in existing() && existing().casterUid == request.auth.uid)
+          )
+        )
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.ownerUid == request.auth.uid ||
+          resource.data.hostUserId == request.auth.uid ||
+          ('challengerUserId' in resource.data && resource.data.challengerUserId == request.auth.uid) ||
+          ('casterUid' in resource.data && resource.data.casterUid == request.auth.uid)
+        )
+      );
+      allow create: if isValidId(contactId) &&
+        isSignedIn() &&
+        isValidScrimContact(incoming()) &&
+        incoming().id == contactId &&
+        existsAfter(/databases/$(database)/documents/scrims/$(incoming().scrimId)) &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            (
+              (
+                'hostUserId' in getAfter(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data &&
+                incoming().hostUserId == getAfter(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.hostUserId
+              ) ||
+              (
+                !('hostUserId' in getAfter(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data) &&
+                incoming().hostUserId == 'seed-system'
+              )
+            )
+          )
+        );
+      allow update: if isValidId(contactId) &&
+        isSignedIn() &&
+        isValidScrimContact(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().scrimId == existing().scrimId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().hostUserId == existing().hostUserId &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['captainContact', 'updatedAt'])
+          ) ||
+          (
+            existing().hostUserId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['challengerUserId', 'side', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(contactId) && isAdmin();
     }
 
     match /withdrawals/{withdrawalId} {
@@ -699,8 +917,10 @@ service cloud.firestore {
           isAdmin() ||
           (
             isCasterRole() &&
+            isActiveCaster(incoming().casterId) &&
             incoming().casterUid == request.auth.uid &&
             incoming().casterId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.casterId &&
+            incoming().amount >= 10000 &&
             incoming().status == 'PENDING'
           )
         );
@@ -723,22 +943,73 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
-            incoming().status == 'UNPAID' &&
-            incoming().category == 'SCRIM_SPLIT_BILL' &&
+            'scrimId' in incoming() &&
+            isValidId(incoming().scrimId) &&
+            exists(/databases/$(database)/documents/scrims/$(incoming().scrimId)) &&
             (
-              incoming().ownerUid == request.auth.uid ||
               (
-                'scrimId' in incoming() &&
-                isValidId(incoming().scrimId) &&
-                exists(/databases/$(database)/documents/scrims/$(incoming().scrimId)) &&
+                incoming().status == 'UNPAID' &&
+                incoming().category == 'SCRIM_SPLIT_BILL' &&
+                'scrimSide' in incoming() &&
+                incoming().scrimSide in ['host', 'challenger'] &&
+                paymentId == 'pay-' + incoming().scrimId + '-' + incoming().scrimSide &&
+                get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.status in ['AWAITING_PAYMENT', 'PARTIALLY_PAID', 'CONFIRMED'] &&
+                incoming().amount == get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.splitCostPerTeam &&
+                (!('baseAmount' in incoming()) || incoming().baseAmount == get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.splitCostPerTeam) &&
+                (!('gatewayFee' in incoming()) || incoming().gatewayFee == 0) &&
+                (!('casterFeeShare' in incoming()) || incoming().casterFeeShare * 2 <= get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.casterRate + 1) &&
+                (!('casterId' in incoming()) || incoming().casterId == get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.casterId) &&
+                (
+                  (
+                    incoming().scrimSide == 'host' &&
+                    'hostUserId' in get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data &&
+                    incoming().ownerUid == get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.hostUserId
+                  ) ||
+                  (
+                    incoming().scrimSide == 'challenger' &&
+                    (
+                      (
+                        'challengerUserId' in get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data &&
+                        get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.challengerUserId != '' &&
+                        incoming().ownerUid == get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.challengerUserId
+                      ) ||
+                      (
+                        (
+                          !('challengerUserId' in get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data) ||
+                          get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.challengerUserId == ''
+                        ) &&
+                        (!('ownerUid' in incoming()) || incoming().ownerUid == '')
+                      )
+                    )
+                  )
+                ) &&
                 (
                   get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.hostUserId == request.auth.uid ||
-                  get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.challengerUserId == request.auth.uid ||
+                  ('challengerUserId' in get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data && get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.challengerUserId == request.auth.uid) ||
                   (
                     isCasterRole() &&
+                    isActiveCaster(get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.casterId) &&
                     get(/databases/$(database)/documents/users/$(request.auth.uid)).data.casterId == get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.casterId
                   )
                 )
+              ) ||
+              (
+                incoming().status == 'PENDING_VALIDATION' &&
+                incoming().category == 'SCRIM_REFUND' &&
+                'scrimSide' in incoming() &&
+                incoming().scrimSide in ['host', 'challenger'] &&
+                paymentId == 'pay-rfd-' + incoming().scrimId + '-' + incoming().scrimSide &&
+                incoming().ownerUid == request.auth.uid &&
+                (
+                  get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.status == 'CANCELLED' ||
+                  get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.casterApprovalStatus == 'REJECTED'
+                ) &&
+                (
+                  (incoming().scrimSide == 'host' && get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.hostUserId == request.auth.uid) ||
+                  (incoming().scrimSide == 'challenger' && 'challengerUserId' in get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data && get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.challengerUserId == request.auth.uid)
+                ) &&
+                incoming().amount == get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.splitCostPerTeam &&
+                (!('baseAmount' in incoming()) || incoming().baseAmount == get(/databases/$(database)/documents/scrims/$(incoming().scrimId)).data.splitCostPerTeam)
               )
             )
           )
@@ -752,15 +1023,33 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().status != 'VERIFIED' &&
+            existing().status != 'EXPIRED' &&
             existing().ownerUid == request.auth.uid &&
             incoming().ownerUid == existing().ownerUid &&
-            incoming().amount >= existing().amount &&
             incoming().status in ['UNPAID', 'PENDING_VALIDATION'] &&
+            (
+              (!('baseAmount' in existing()) && (!('baseAmount' in incoming()) || incoming().baseAmount == existing().amount) && incoming().amount >= existing().amount) ||
+              (
+                'baseAmount' in existing() &&
+                incoming().baseAmount == existing().baseAmount &&
+                incoming().amount == existing().baseAmount + ('gatewayFee' in incoming() ? incoming().gatewayFee : 0)
+              )
+            ) &&
+            (!('idempotencyKey' in existing()) || incoming().idempotencyKey == existing().idempotencyKey) &&
+            incoming().history.size() >= existing().history.size() &&
+            (
+              incoming().status != 'PENDING_VALIDATION' ||
+              (
+                ('referenceCode' in incoming() && incoming().referenceCode.size() >= 4) ||
+                ('gatewayOrderId' in incoming() && incoming().gatewayOrderId.size() >= 4)
+              )
+            ) &&
+            (!('dueAt' in incoming()) || !('gatewayExpiresAt' in incoming()) || incoming().dueAt == incoming().gatewayExpiresAt || ('dueAt' in existing() && incoming().dueAt == existing().dueAt)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'paymentMethod', 'gatewayProvider', 'gatewayChannel',
               'gatewayOrderId', 'vaNumber', 'qrPayload', 'gatewayExpiresAt', 'gatewayFee',
-              'amount', 'idempotencyKey', 'referenceCode', 'proofNote', 'proofImageUrl',
-              'submittedAt', 'history'
+              'baseAmount', 'amount', 'lineItems', 'dueAt', 'idempotencyKey',
+              'referenceCode', 'proofNote', 'proofImageUrl', 'submittedAt', 'history'
             ])
           )
         );
@@ -807,6 +1096,38 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, update: if isValidId(settingId) && isAdmin() && isValidSocPolicy(incoming());
       allow delete: if isValidId(settingId) && isAdmin();
+    }
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (
+        isOpsOrAdmin() ||
+        (isSignedIn() && existing().recipientUid == request.auth.uid)
+      );
+      allow list: if isOpsOrAdmin() || (
+        isSignedIn() && resource.data.recipientUid == request.auth.uid
+      );
+      allow create: if isValidId(notificationId) &&
+        isOpsOrAdmin() &&
+        isValidNotification(incoming()) &&
+        incoming().id == notificationId &&
+        incoming().read == false &&
+        existsAfter(/databases/$(database)/documents/squads/$(incoming().squadId));
+      allow update: if isValidId(notificationId) &&
+        isSignedIn() &&
+        isValidNotification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().recipientUid == existing().recipientUid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isOpsOrAdmin() ||
+          (
+            existing().recipientUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAt'])
+          )
+        );
+      allow delete: if isValidId(notificationId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().recipientUid == request.auth.uid)
+      );
     }
   }
 }

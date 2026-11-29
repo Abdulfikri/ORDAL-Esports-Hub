@@ -1,4 +1,5 @@
 import React, { createContext, useContext } from 'react';
+import { sanitizeImageSrc } from '../lib/urlSafety';
 import type { BrandSettings, NewsArticle } from '../types';
 
 export const ORDAL_LOGOS = {
@@ -9,24 +10,7 @@ export const ORDAL_LOGOS = {
 };
 
 export function isSafeLogoSrc(raw?: string | null): string | null {
-  if (!raw) return null;
-  const val = raw.trim();
-  if (!val) return null;
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val)) {
-    return val;
-  }
-  if (val.startsWith('/assets/')) {
-    return val;
-  }
-  try {
-    const parsed = new URL(val);
-    if (parsed.protocol === 'https:') {
-      return val;
-    }
-  } catch {
-    // invalid url
-  }
-  return null;
+  return sanitizeImageSrc(raw);
 }
 
 const BrandSettingsContext = createContext<BrandSettings | undefined>(undefined);
@@ -114,13 +98,16 @@ export const NewsCardArtwork: React.FC<{ article: NewsArticle }> = ({ article })
         ? '#00F0FF'
         : '#CCFF00';
 
+  const safeThumb = sanitizeImageSrc(article.thumbnailUrl);
+
   return (
     <div className="relative w-full aspect-[4/5] bg-[#0A0C10] overflow-hidden ordal-tactical-grid">
-      {article.thumbnailUrl ? (
+      {safeThumb ? (
         <img
-          src={article.thumbnailUrl}
+          src={safeThumb}
           alt={article.title}
           loading="lazy"
+          referrerPolicy="no-referrer"
           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
         />
       ) : (

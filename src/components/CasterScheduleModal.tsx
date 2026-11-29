@@ -15,6 +15,7 @@ import {
   Youtube,
 } from 'lucide-react';
 import type { ScrimSession, Shoutcaster } from '../types';
+import { getMinScrimBookingDateIso, MIN_SCRIM_BOOKING_LEAD_DAYS } from '../lib/scrimDate';
 import { CasterBadges } from './CasterBadges';
 import { formatRupiah } from './ScrimArena';
 
@@ -24,6 +25,7 @@ interface CasterScheduleModalProps {
   casters: Shoutcaster[];
   scrims: ScrimSession[];
   initialCasterId?: string | null;
+  hideCasterRate?: boolean;
   onBookWithCaster?: (casterId: string, date: string) => void;
 }
 
@@ -78,6 +80,7 @@ export const CasterScheduleModal: React.FC<CasterScheduleModalProps> = ({
   casters,
   scrims,
   initialCasterId,
+  hideCasterRate = true,
   onBookWithCaster,
 }) => {
   const activeCasters = useMemo(
@@ -85,16 +88,23 @@ export const CasterScheduleModal: React.FC<CasterScheduleModalProps> = ({
     [casters]
   );
 
-  // Pick initial anchor date from first active scrim or today
+  const minBookingDate = getMinScrimBookingDateIso();
+
+  // Pick initial anchor date from first bookable upcoming scrim (>= H-3) or minBookingDate
   const initialDate = useMemo(() => {
-    const upcoming = scrims
-      .filter((s) => s.status !== 'CANCELLED' && s.casterApprovalStatus !== 'REJECTED' && s.date)
+    const upcomingBookable = scrims
+      .filter(
+        (s) =>
+          s.status !== 'CANCELLED' &&
+          s.casterApprovalStatus !== 'REJECTED' &&
+          s.date &&
+          s.date >= minBookingDate
+      )
       .map((s) => s.date)
       .sort();
-    if (upcoming.length > 0) return upcoming[0];
-    const now = new Date();
-    return toIsoDate(now.getFullYear(), now.getMonth(), now.getDate());
-  }, [scrims]);
+    if (upcomingBookable.length > 0) return upcomingBookable[0];
+    return minBookingDate;
+  }, [scrims, minBookingDate]);
 
   const initialParsed = parseIsoDate(initialDate) || {
     year: new Date().getFullYear(),
@@ -437,6 +447,11 @@ export const CasterScheduleModal: React.FC<CasterScheduleModalProps> = ({
                 <div className="mt-0.5 font-telemetry text-[11px] text-[#94A3B8]">
                   {visibleCasters.length} Caster ditampilkan · {(scrimsByDate.get(selectedDate) || []).length} Match terjadwal
                 </div>
+                {selectedDate < minBookingDate && (
+                  <div className="mt-2 px-2.5 py-1.5 bg-[#FF2E5B]/12 border border-[#FF2E5B]/40 rounded-[4px] font-telemetry text-[10px] font-semibold text-[#FFDADB]">
+                    Booking baru minimal H-{MIN_SCRIM_BOOKING_LEAD_DAYS} sebelum match (mulai {minBookingDate}).
+                  </div>
+                )}
               </div>
 
               <div className="space-y-3">
@@ -475,14 +490,20 @@ export const CasterScheduleModal: React.FC<CasterScheduleModalProps> = ({
                           {caster.bio && (
                             <p className="text-[11px] text-[#94A3B8] line-clamp-2">{caster.bio}</p>
                           )}
-                          <div className="font-telemetry text-[11px] text-[#94A3B8]">
-                            Ratecard:{' '}
-                            <span className="text-[#CCFF00] font-bold tabular-nums">
-                              {formatRupiah(caster.rateCard)}
-                            </span>
-                            {' · '}
-                            {caster.specialtyGames.slice(0, 3).join(', ')}
-                          </div>
+                          {!hideCasterRate ? (
+                            <div className="font-telemetry text-[11px] text-[#94A3B8]">
+                              Ratecard:{' '}
+                              <span className="text-[#CCFF00] font-bold tabular-nums">
+                                {formatRupiah(caster.rateCard)}
+                              </span>
+                              {' · '}
+                              {caster.specialtyGames.slice(0, 3).join(', ')}
+                            </div>
+                          ) : (
+                            <div className="font-telemetry text-[11px] text-[#94A3B8]">
+                              Spesialisasi: {caster.specialtyGames.slice(0, 3).join(', ')}
+                            </div>
+                          )}
                         </div>
 
                         {isDayOff ? (
@@ -557,16 +578,22 @@ export const CasterScheduleModal: React.FC<CasterScheduleModalProps> = ({
                       ) : null}
 
                       {/* Quick Book CTA */}
-                      {canBook && onBookWithCaster && (
-                        <button
-                          type="button"
-                          onClick={() => onBookWithCaster(caster.id, selectedDate)}
-                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#00F0FF]/12 border border-[#00F0FF]/45 hover:bg-[#00F0FF] text-[#00F0FF] hover:text-[#0A0C10] font-telemetry text-[11px] font-bold uppercase tracking-[0.05em] rounded-[4px] transition-colors cursor-pointer"
-                        >
-                          <Swords className="w-3.5 h-3.5" />
-                          Booking Scrim dengan {caster.alias || caster.name}
-                        </button>
-                      )}
+                      {canBook &&
+                        onBookWithCaster &&
+                        (selectedDate < minBookingDate ? (
+                          <div className="w-full px-3 py-2 bg-white/[0.03] border border-white/10 text-[#94A3B8] font-telemetry text-[10px] font-semibold uppercase tracking-[0.04em] rounded-[4px] text-center">
+                            Minimal Booking H-{MIN_SCRIM_BOOKING_LEAD_DAYS} (mulai {minBookingDate})
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onBookWithCaster(caster.id, selectedDate)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#00F0FF]/12 border border-[#00F0FF]/45 hover:bg-[#00F0FF] text-[#00F0FF] hover:text-[#0A0C10] font-telemetry text-[11px] font-bold uppercase tracking-[0.05em] rounded-[4px] transition-colors cursor-pointer"
+                          >
+                            <Swords className="w-3.5 h-3.5" />
+                            Booking Scrim dengan {caster.alias || caster.name}
+                          </button>
+                        ))}
                     </div>
                   );
                 })}

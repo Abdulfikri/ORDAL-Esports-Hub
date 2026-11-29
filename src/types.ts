@@ -57,6 +57,7 @@ export interface Squad {
   id: string;
   name: string;
   tag: string;
+  logoUrl?: string;
   tournamentId: string;
   captainIgn: string;
   captainContact: string;
@@ -65,6 +66,30 @@ export interface Squad {
   checkInStatus: CheckInStatus;
   registeredAt: string;
   ownerUid?: string;
+}
+
+export type TournamentRegistrationDecision = 'DITERIMA' | 'DITOLAK';
+
+export type InAppNotificationType =
+  | 'TOURNAMENT_REGISTRATION_APPROVED'
+  | 'TOURNAMENT_REGISTRATION_REJECTED';
+
+export interface InAppNotification {
+  id: string;
+  recipientUid: string;
+  type: InAppNotificationType;
+  decision: TournamentRegistrationDecision;
+  title: string;
+  message: string;
+  tournamentId: string;
+  tournamentName: string;
+  squadId: string;
+  squadName: string;
+  squadTag: string;
+  note?: string;
+  read: boolean;
+  createdAt: string;
+  readAt?: string;
 }
 
 export type NewsCategory = 'META UPDATE' | 'ROSTER LEAKS' | 'TOURNAMENT RECAP' | 'PATCH NOTES';
@@ -140,6 +165,7 @@ export interface ScrimChallengerApplication {
   id: string;
   teamName: string;
   teamLogo: string;
+  captainContact?: string;
   rosterCore: string[];
   rosterSub: string[];
   applicantUserId: string;
@@ -167,12 +193,14 @@ export interface ScrimSession {
   hostUserEmail?: string;
   hostTeamName: string;
   hostTeamLogo: string;
+  hostCaptainContact?: string;
   hostRosterCore: string[];
   hostRosterSub: string[];
   challengerUserId?: string;
   challengerUserEmail?: string;
   challengerTeamName: string;
   challengerTeamLogo: string;
+  challengerCaptainContact?: string;
   challengerRosterCore: string[];
   challengerRosterSub: string[];
   challengerApplications?: ScrimChallengerApplication[];
@@ -347,6 +375,9 @@ export interface AuthUser {
   createdAt?: string;
   totpEnabled?: boolean;
   recoveryCodesRemaining?: number;
+  isPendingInvite?: boolean;
+  hasAdminMarker?: boolean;
+  isBootstrapAdmin?: boolean;
 }
 
 export interface AuthLoginSuccess {
@@ -429,9 +460,16 @@ export interface AuditIntegrityReport {
   brokenAtId?: string;
 }
 
+export interface LobbyFeeBreakdown {
+  platformFee: number;
+  rewardEvent: number;
+  rewardTopLeaderboard: number;
+}
+
 export interface ScrimSettings {
   defaultLobbyFee: number;
   lobbyFeeByGame?: Partial<Record<ScrimGame, number>>;
+  lobbyFeeBreakdown?: LobbyFeeBreakdown;
   updatedAt: string;
 }
 
@@ -568,3 +606,31 @@ export interface SocOverviewResponse {
   auditIntegrity?: AuditIntegrityReport;
 }
 
+export type SocAlertProvider = 'incident.io' | 'generic' | 'none';
+
+export interface SocWebhookStatusResponse {
+  configured: boolean;
+  provider: SocAlertProvider;
+  targetHost: string | null;
+  hasBearerToken: boolean;
+  hasTokenInUrl: boolean;
+  envVars: string[];
+}
+
+export interface SocWebhookDispatchResult {
+  configured: boolean;
+  provider: SocAlertProvider;
+  delivered: boolean;
+  statusCode: number | null;
+  targetHost: string | null;
+  latencyMs: number;
+  alertStatus: 'firing' | 'resolved';
+  deduplicationKey: string;
+  error?: string;
+  payloadPreview: Record<string, unknown>;
+}
+
+export interface SocWebhookTestResponse extends SocWebhookDispatchResult {
+  event: SocEvent;
+  message: string;
+}

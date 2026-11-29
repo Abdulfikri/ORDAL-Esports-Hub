@@ -14,9 +14,11 @@ import {
   Sparkles,
   Trash2,
   Trophy,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
+import { compressImageDataUrl } from '../lib/imageUpload';
 import { api } from '../api';
 import type {
   AuthUser,
@@ -253,19 +255,29 @@ export const LeagueOpsDashboard: React.FC<LeagueOpsDashboardProps> = ({
     await executeGenerateBracket(trn);
   };
 
-  const handleToggleCheckIn = async (squad: Squad) => {
+  const handleSquadDecision = async (squad: Squad, nextStatus: CheckInStatus) => {
     setBusyId(squad.id);
     try {
-      const nextStatus: CheckInStatus =
-        squad.checkInStatus === 'CHECKED IN' ? 'PENDING' : 'CHECKED IN';
       await api.updateSquad(squad.id, { checkInStatus: nextStatus });
       await onRefresh();
-      onNotify(`Status check-in ${squad.tag}: ${nextStatus}`);
+      const decisionLabel =
+        nextStatus === 'CHECKED IN'
+          ? 'DITERIMA'
+          : nextStatus === 'DISQUALIFIED'
+            ? 'DITOLAK'
+            : 'PENDING';
+      onNotify(`Pendaftaran ${squad.tag} (${squad.name}) diperbarui menjadi ${decisionLabel}.`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal memperbarui status check-in.');
+      onNotify(err instanceof Error ? err.message : 'Gagal memperbarui status pendaftaran squad.');
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleToggleCheckIn = async (squad: Squad) => {
+    const nextStatus: CheckInStatus =
+      squad.checkInStatus === 'CHECKED IN' ? 'PENDING' : 'CHECKED IN';
+    await handleSquadDecision(squad, nextStatus);
   };
 
   const handleBulkCheckInPending = async (pendingList: Squad[]) => {
@@ -333,6 +345,7 @@ export const LeagueOpsDashboard: React.FC<LeagueOpsDashboardProps> = ({
       setFormState({
         name: '',
         tag: '',
+        logoUrl: '',
         tournamentId: db.tournaments[0]?.id || '',
         captainIgn: '',
         captainContact: '',
@@ -356,6 +369,7 @@ export const LeagueOpsDashboard: React.FC<LeagueOpsDashboardProps> = ({
       setFormState({
         name: s.name,
         tag: s.tag,
+        logoUrl: s.logoUrl || '',
         tournamentId: s.tournamentId,
         captainIgn: s.captainIgn,
         captainContact: s.captainContact,
@@ -397,11 +411,33 @@ export const LeagueOpsDashboard: React.FC<LeagueOpsDashboardProps> = ({
           onNotify('Skor & status match diperbarui.');
         }
       } else if (activeTab === 'squads') {
+        const parsedRoster = String(formState.roster || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (
+          !String(formState.name || '').trim() ||
+          !String(formState.tag || '').trim() ||
+          (modalMode === 'create' && !String(formState.logoUrl || '').trim()) ||
+          !String(formState.captainIgn || '').trim() ||
+          !String(formState.captainContact || '').trim() ||
+          parsedRoster.length === 0
+        ) {
+          throw new Error(
+            'Nama Tim, Tag, Logo Tim, IGN Kapten, Kontak Kapten Tim, dan Roster Tim wajib diisi lengkap.'
+          );
+        }
+        const squadPayload: Partial<Squad> = {
+          ...(formState as unknown as Partial<Squad>),
+          logoUrl: String(formState.logoUrl || '').trim(),
+          captainContact: String(formState.captainContact || '').trim(),
+          roster: parsedRoster,
+        };
         if (modalMode === 'create') {
-          await api.createSquad(formState as unknown as Partial<Squad>);
+          await api.createSquad(squadPayload);
           onNotify('Squad baru berhasil didaftarkan.');
         } else if (editingId) {
-          await api.updateSquad(editingId, formState as unknown as Partial<Squad>);
+          await api.updateSquad(editingId, squadPayload);
           onNotify('Data roster squad diperbarui.');
         }
       }
@@ -1294,14 +1330,38 @@ export const LeagueOpsDashboard: React.FC<LeagueOpsDashboardProps> = ({
                               >
                                 {s.checkInStatus === 'CHECKED IN' && <Check className="w-3 h-3" />}
                                 {s.checkInStatus === 'CHECKED IN'
-                                  ? 'TERVERIFIKASI'
+                                  ? 'DITERIMA'
                                   : s.checkInStatus === 'DISQUALIFIED'
-                                    ? 'DISKUALIFIKASI'
-                                    : 'MENUNGGU CHECK-IN'}
+                                    ? 'DITOLAK'
+                                    : 'MENUNGGU'}
                               </button>
                             </td>
                             <td className="py-3.5 px-4 text-right">
-                              <div className="inline-flex items-center gap-2">
+                              <div className="inline-flex items-center gap-1.5">
+                                {s.checkInStatus !== 'CHECKED IN' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyId === s.id}
+                                    onClick={() => handleSquadDecision(s, 'CHECKED IN')}
+                                    title="Terima pendaftaran turnamen squad ini"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border border-[#CCFF00]/40 bg-[#CCFF00]/10 text-[#CCFF00] hover:bg-[#CCFF00]/20 font-telemetry text-[10px] font-bold uppercase disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                    Terima
+                                  </button>
+                                )}
+                                {s.checkInStatus !== 'DISQUALIFIED' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyId === s.id}
+                                    onClick={() => handleSquadDecision(s, 'DISQUALIFIED')}
+                                    title="Tolak pendaftaran turnamen squad ini"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border border-[#FF2E5B]/40 bg-[#FF2E5B]/10 text-[#FF2E5B] hover:bg-[#FF2E5B]/20 font-telemetry text-[10px] font-bold uppercase disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                    Tolak
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => openEditModal('squads', s)}
@@ -1839,10 +1899,53 @@ export const LeagueOpsDashboard: React.FC<LeagueOpsDashboardProps> = ({
                         }
                         className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
                       >
-                        <option value="CHECKED IN">CHECKED IN</option>
-                        <option value="PENDING">PENDING</option>
-                        <option value="DISQUALIFIED">DISQUALIFIED</option>
+                        <option value="CHECKED IN">CHECKED IN (DITERIMA)</option>
+                        <option value="PENDING">PENDING (MENUNGGU)</option>
+                        <option value="DISQUALIFIED">DISQUALIFIED (DITOLAK)</option>
                       </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
+                      Logo Tim *
+                    </label>
+                    <div className="flex items-center gap-3 p-2.5 bg-[#0A0C10] border border-white/12 rounded-[4px]">
+                      {formState.logoUrl ? (
+                        <img
+                          src={String(formState.logoUrl)}
+                          alt="Squad Logo"
+                          className="w-11 h-11 rounded-[4px] object-cover border border-white/15 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-[4px] border border-dashed border-white/20 flex items-center justify-center font-telemetry text-[10px] text-[#64748B] shrink-0">
+                          LOGO
+                        </div>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#12161F] border border-white/15 rounded-[4px] font-telemetry text-xs text-[#F8FAFC] hover:border-[#00F0FF] cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#00F0FF]" />
+                        {formState.logoUrl ? 'Ganti Logo Tim' : 'Upload Logo Tim'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const dataUrl = await compressImageDataUrl(file);
+                              setFormState((prev) => ({ ...prev, logoUrl: dataUrl }));
+                              setModalError('');
+                            } catch {
+                              setModalError('Gagal memproses file logo tim.');
+                            }
+                          }}
+                        />
+                      </label>
+                      {!formState.logoUrl && (
+                        <span className="font-telemetry text-[11px] text-[#64748B]">
+                          Wajib PNG/JPG/WebP
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="grid grid-cols-3 gap-3">
@@ -1862,7 +1965,7 @@ export const LeagueOpsDashboard: React.FC<LeagueOpsDashboardProps> = ({
                     </div>
                     <div>
                       <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                        IGN Kapten
+                        IGN Kapten *
                       </label>
                       <input
                         required
@@ -1873,25 +1976,29 @@ export const LeagueOpsDashboard: React.FC<LeagueOpsDashboardProps> = ({
                     </div>
                     <div>
                       <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                        Kontak
+                        Kontak Kapten Tim *
                       </label>
                       <input
+                        required
                         value={String(formState.captainContact || '')}
                         onChange={(e) =>
                           setFormState({ ...formState, captainContact: e.target.value })
                         }
+                        placeholder="0812... / Discord: ..."
                         className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
                       />
                     </div>
                   </div>
                   <div>
                     <label className="block font-telemetry text-xs uppercase text-[#94A3B8] mb-1">
-                      Daftar IGN Roster (Pisahkan koma)
+                      Daftar IGN Roster Tim (Pisahkan koma) *
                     </label>
                     <textarea
+                      required
                       rows={2}
                       value={String(formState.roster || '')}
                       onChange={(e) => setFormState({ ...formState, roster: e.target.value })}
+                      placeholder="Player1, Player2, Player3, Player4, Player5"
                       className="w-full px-3 py-2 bg-[#0A0C10] border border-white/12 rounded-[4px] font-telemetry text-sm text-[#F8FAFC]"
                     />
                   </div>

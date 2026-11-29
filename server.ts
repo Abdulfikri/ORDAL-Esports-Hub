@@ -39,16 +39,20 @@ import {
   blockIpAddress,
   buildSocOverview,
   clearSocLoginFailures,
+  dispatchSocWebhookAlert,
   getClientIp,
+  getSocWebhookStatus,
   handleSocLoginFailure,
   isLoopbackIp,
   loadSocStore,
   recordSocEvent,
   socProtectionMiddleware,
+  triggerSocAlertTest,
   unblockIpAddress,
   updateSocEventStatus,
   updateSocPolicy,
 } from './socSecurity.ts';
+import { verifyFirebaseSuperAdminBearer } from './firebaseTokenVerifier.ts';
 
 const PLATFORM_LOBBY_FEE = 50000;
 
@@ -425,6 +429,7 @@ async function verifyTurnstileIfConfigured(
     });
     const verifyRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: form.toString(),
       signal: AbortSignal.timeout(4000),
@@ -456,6 +461,15 @@ async function verifyTurnstileIfConfigured(
   }
 }
 
+function escapeHtmlForEmail(val: string): string {
+  return String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 async function sendPasswordResetEmailIfConfigured(
   email: string,
   code: string,
@@ -464,9 +478,13 @@ async function sendPasswordResetEmailIfConfigured(
   const apiKey = getConfiguredEnvSecret('RESEND_API_KEY');
   const from = getConfiguredEnvSecret('EMAIL_FROM');
   if (!apiKey || !from) return false;
+  const safeRole = escapeHtmlForEmail(role);
+  const safeEmail = escapeHtmlForEmail(email);
+  const safeCode = escapeHtmlForEmail(code);
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
+      redirect: 'error',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
@@ -475,7 +493,7 @@ async function sendPasswordResetEmailIfConfigured(
         from,
         to: [email],
         subject: `[ORDAL Esports] Kode Reset Password (${code})`,
-        html: `<div style="font-family:sans-serif;background:#0A0C10;color:#F8FAFC;padding:24px;border-radius:8px;"><h2 style="color:#00F0FF;margin-top:0;">ORDAL Esports Hub</h2><p>Permintaan atur ulang password untuk akun <strong>${role}</strong> (${email}).</p><p>Gunakan kode verifikasi 6 digit berikut (berlaku 10 menit):</p><div style="font-size:28px;font-weight:bold;letter-spacing:6px;color:#CCFF00;background:#12161F;padding:12px 18px;display:inline-block;border-radius:6px;">${code}</div><p style="font-size:12px;color:#94A3B8;margin-top:16px;">Abaikan email ini jika Anda tidak meminta reset password.</p></div>`,
+        html: `<div style="font-family:sans-serif;background:#0A0C10;color:#F8FAFC;padding:24px;border-radius:8px;"><h2 style="color:#00F0FF;margin-top:0;">ORDAL Esports Hub</h2><p>Permintaan atur ulang password untuk akun <strong>${safeRole}</strong> (${safeEmail}).</p><p>Gunakan kode verifikasi 6 digit berikut (berlaku 10 menit):</p><div style="font-size:28px;font-weight:bold;letter-spacing:6px;color:#CCFF00;background:#12161F;padding:12px 18px;display:inline-block;border-radius:6px;">${safeCode}</div><p style="font-size:12px;color:#94A3B8;margin-top:16px;">Abaikan email ini jika Anda tidak meminta reset password.</p></div>`,
         text: `ORDAL Esports Hub - Kode Reset Password (${role}): ${code} (berlaku 10 menit).`,
       }),
       signal: AbortSignal.timeout(4000),
@@ -1376,6 +1394,27 @@ function requireRoles(...roles: UserRole[]): express.RequestHandler {
       return res.status(403).json({ error: 'Akses ditolak untuk role Anda.' });
     }
     next();
+  };
+}
+
+function requireSuperAdminApi(): express.RequestHandler {
+  return async (req, res, next) => {
+    const localUser = getAuthenticatedUser(req);
+    if (localUser) {
+      if (localUser.role !== 'SUPER_ADMIN') {
+        return res.status(403).json({ error: 'Akses ditolak: khusus Super Admin.' });
+      }
+      (req as express.Request & { __superAdminEmail?: string }).__superAdminEmail = localUser.email;
+      return next();
+    }
+
+    const firebaseAdmin = await verifyFirebaseSuperAdminBearer(req.headers.authorization);
+    if (firebaseAdmin) {
+      (req as express.Request & { __superAdminEmail?: string }).__superAdminEmail = firebaseAdmin.email;
+      return next();
+    }
+
+    return res.status(401).json({ error: 'Silakan login sebagai Super Admin terlebih dahulu.' });
   };
 }
 
@@ -2850,10 +2889,32 @@ function appendAuditLog(
   }
 }
 
+function resolveServerPort(): number {
+  const portArgIndex = process.argv.findIndex(
+    (arg) => arg === '--port' || arg.startsWith('--port=')
+  );
+  if (portArgIndex !== -1) {
+    const raw = process.argv[portArgIndex].includes('=')
+      ? process.argv[portArgIndex].split('=')[1]
+      : process.argv[portArgIndex + 1];
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT) || 3000;
+  if (Number.isInteger(envPort) && envPort > 0 && envPort !== nginxPort) {
+    return envPort;
+  }
+  return defaultAppPort;
+}
+
 async function startServer() {
   syncSeedCredentialsFromEnv();
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const PORT = resolveServerPort();
 
   // Trust loopback nginx and Cloud Run link-local proxy hops so req.ip resolves consistently to client IP
   app.set('trust proxy', (ip: string) => {
@@ -2873,9 +2934,16 @@ async function startServer() {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()'
+    );
     res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (!req.path.startsWith('/api/')) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    }
     if (strictHeadersMode && !configuredFrameAncestors) {
       res.setHeader('X-Frame-Options', 'DENY');
     }
@@ -2891,6 +2959,7 @@ async function startServer() {
       "connect-src 'self' https: wss:",
       "object-src 'none'",
       "base-uri 'self'",
+      "form-action 'self'",
     ];
     if (configuredFrameAncestors) {
       cspDirectives.push(`frame-ancestors ${configuredFrameAncestors}`);
@@ -2909,6 +2978,13 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '5mb' }));
+
+  const apiGlobalRateLimiter = createRateLimiter(
+    180,
+    60 * 1000,
+    'Batas permintaan API tercapai. Silakan tunggu sebentar sebelum mencoba lagi.'
+  );
+  app.use('/api', apiGlobalRateLimiter);
 
   // SOC Security Patch Middleware: IP Blocklist + WAF Inspection + Strict API Headers
   app.use(socProtectionMiddleware);
@@ -3364,7 +3440,37 @@ async function startServer() {
   });
 
   // One-time initial password setup for Super Admin when SEED_ADMIN_PASSWORD is not configured
+  // Disabled unless ADMIN_CLAIM_TOKEN is explicitly provisioned in server environment
   app.post('/api/auth/claim-admin', authRateLimiter, (req, res) => {
+    const configuredClaimToken = getConfiguredEnvSecret('ADMIN_CLAIM_TOKEN');
+    if (!configuredClaimToken) {
+      return res.status(403).json({
+        error:
+          'Aktivasi Super Admin melalui endpoint ini dinonaktifkan. Konfigurasikan SEED_ADMIN_PASSWORD atau gunakan Portal Admin Firebase.',
+      });
+    }
+    const providedToken = String(
+      req.headers['x-admin-claim-token'] || req.body.claimToken || ''
+    ).trim();
+    const expectedBuf = Buffer.from(configuredClaimToken, 'utf8');
+    const providedBuf = Buffer.from(providedToken, 'utf8');
+    if (
+      !providedToken ||
+      expectedBuf.length !== providedBuf.length ||
+      !crypto.timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      recordSocEvent({
+        severity: 'HIGH',
+        category: 'RBAC_VIOLATION',
+        ip: getClientIp(req),
+        method: 'POST',
+        path: '/api/auth/claim-admin',
+        userAgent: String(req.headers['user-agent'] || ''),
+        summary: 'Percobaan aktivasi paksa Super Admin tanpa claim token valid diblokir.',
+      });
+      return res.status(403).json({ error: 'Token aktivasi Super Admin tidak valid.' });
+    }
+
     const store = loadAuthStore();
     if (!isAdminSetupRequired(store)) {
       return res.status(403).json({
@@ -3630,9 +3736,6 @@ async function startServer() {
   });
 
   app.get('/api/auth/me', (req, res) => {
-    const store = loadAuthStore();
-    const setupRequired = isAdminSetupRequired(store);
-    const adminUser = setupRequired ? store.users.find((u) => u.role === 'SUPER_ADMIN') : null;
     const authCtx = resolveAuthContext(req, res);
     if (!authCtx) {
       return res.json({
@@ -3640,8 +3743,8 @@ async function startServer() {
         user: null,
         csrfToken: null,
         idleTimeoutMs: INACTIVITY_TIMEOUT_MS,
-        adminSetupRequired: setupRequired,
-        adminEmail: adminUser?.email || null,
+        adminSetupRequired: false,
+        adminEmail: null,
       });
     }
     const csrfToken = deriveCsrfToken(authCtx.tokenHash);
@@ -3665,8 +3768,8 @@ async function startServer() {
       user: toPublicUser(authCtx.user),
       csrfToken,
       idleTimeoutMs: INACTIVITY_TIMEOUT_MS,
-      adminSetupRequired: setupRequired,
-      adminEmail: adminUser?.email || null,
+      adminSetupRequired: false,
+      adminEmail: authCtx.user.role === 'SUPER_ADMIN' ? authCtx.user.email : null,
     });
   });
 
@@ -5590,6 +5693,14 @@ async function startServer() {
 
   // External PG Webhook Callback (IP allowlist + HMAC-SHA256 signature verification + timingSafeEqual + idempotent)
   app.post('/api/payments/webhook', (req, res) => {
+    if (
+      PAYMENT_GATEWAY_PROVIDER_MODE !== 'SANDBOX' &&
+      !getConfiguredEnvSecret('PAYMENT_GATEWAY_WEBHOOK_SECRET')
+    ) {
+      return res.status(503).json({
+        error: 'PAYMENT_GATEWAY_WEBHOOK_SECRET belum dikonfigurasi untuk mode produksi.',
+      });
+    }
     const allowlistRaw = getConfiguredEnvSecret('PAYMENT_GATEWAY_WEBHOOK_IP_ALLOWLIST');
     if (allowlistRaw) {
       const allowedIps = allowlistRaw
@@ -5830,6 +5941,12 @@ async function startServer() {
     const payment = (db.payments || []).find((p) => p.id === req.params.id);
     if (!payment) {
       return res.status(404).json({ error: 'Data pembayaran/invoice tidak ditemukan.' });
+    }
+    if (payment.status === 'VERIFIED') {
+      return res.status(409).json({ error: 'Invoice ini sudah divalidasi lunas sebelumnya.' });
+    }
+    if (payment.status === 'EXPIRED') {
+      return res.status(400).json({ error: 'Invoice yang sudah kedaluwarsa tidak dapat divalidasi.' });
     }
 
     const decision = req.body.decision === 'REJECT' ? 'REJECT' : 'APPROVE';
@@ -6598,6 +6715,12 @@ async function startServer() {
     const wdr = (db.withdrawals || []).find((w) => w.id === req.params.id);
     if (!wdr) return res.status(404).json({ error: 'Data withdraw tidak ditemukan.' });
     const nextStatus = req.body.status === 'REJECTED' ? 'REJECTED' : 'PAID';
+    if (wdr.status === nextStatus) {
+      return res.json(wdr);
+    }
+    if (wdr.status === 'PAID') {
+      return res.status(409).json({ error: 'Permintaan withdraw yang sudah PAID tidak dapat diubah.' });
+    }
     wdr.status = nextStatus;
     wdr.processedAt =
       new Date().toLocaleString('id-ID', {
@@ -7510,7 +7633,9 @@ async function startServer() {
       getConfiguredEnvSecret('RESEND_API_KEY') && getConfiguredEnvSecret('EMAIL_FROM')
     );
     const hasTurnstile = Boolean(getConfiguredEnvSecret('TURNSTILE_SECRET_KEY'));
-    const hasSocWebhook = Boolean(getConfiguredEnvSecret('SOC_ALERT_WEBHOOK_URL'));
+    const hasSocWebhook = Boolean(
+      getConfiguredEnvSecret('INCIDENT_IO_ALERT_URL') || getConfiguredEnvSecret('SOC_ALERT_WEBHOOK_URL')
+    );
     const hasPgProd =
       PAYMENT_GATEWAY_PROVIDER_MODE !== 'SANDBOX' &&
       Boolean(getConfiguredEnvSecret('PAYMENT_GATEWAY_WEBHOOK_SECRET')) &&
@@ -7580,12 +7705,12 @@ async function startServer() {
       },
       {
         id: 'soc-webhook',
-        label: 'Alert Webhook Real-Time SOC',
+        label: 'Alert Webhook Real-Time SOC (incident.io / SIEM)',
         status: hasSocWebhook ? 'READY' : 'OPTIONAL',
         detail: hasSocWebhook
-          ? 'Insiden HIGH/CRITICAL otomatis dikirim ke endpoint webhook.'
-          : 'Opsional: arahkan ke webhook Discord/Slack/SIEM tim keamanan.',
-        envVar: 'SOC_ALERT_WEBHOOK_URL',
+          ? 'Insiden HIGH/CRITICAL & resolusi otomatis dikirim ke endpoint incident.io / SIEM.'
+          : 'Opsional: hubungkan ke incident.io HTTP Alert Source atau webhook SIEM.',
+        envVar: 'INCIDENT_IO_ALERT_URL, INCIDENT_IO_ALERT_TOKEN, SOC_ALERT_WEBHOOK_URL',
       },
       {
         id: 'pg-allowlist',
@@ -7646,13 +7771,20 @@ async function startServer() {
       });
     }
 
-    const entry = blockIpAddress({
-      ip,
-      reason,
-      blockedBy: authUser?.email || 'Super Admin',
-      durationMinutes,
-      autoBlocked: false,
-    });
+    let entry;
+    try {
+      entry = blockIpAddress({
+        ip,
+        reason,
+        blockedBy: authUser?.email || 'Super Admin',
+        durationMinutes,
+        autoBlocked: false,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Format alamat IP tidak valid.',
+      });
+    }
     recordSocEvent({
       severity: 'HIGH',
       category: 'IP_BLOCKED',
@@ -7730,14 +7862,103 @@ async function startServer() {
     });
   });
 
+  app.get('/api/soc/webhook-status', requireSuperAdminApi(), (_req, res) => {
+    res.json(getSocWebhookStatus());
+  });
+
+  app.post('/api/soc/test-webhook', requireSuperAdminApi(), async (req, res) => {
+    const reqWithAdmin = req as express.Request & { __superAdminEmail?: string };
+    const actionRaw = String(req.body?.action || 'firing').trim().toLowerCase();
+    const action: 'firing' | 'resolved' = actionRaw === 'resolved' ? 'resolved' : 'firing';
+    const rawEventId = typeof req.body?.eventId === 'string' ? req.body.eventId.trim() : '';
+    const safeEventId = /^[a-zA-Z0-9_-]{3,80}$/.test(rawEventId) ? rawEventId : undefined;
+
+    const result = await triggerSocAlertTest({
+      actorEmail: reqWithAdmin.__superAdminEmail || 'super-admin@ordal.gg',
+      ip: '203.0.113.42',
+      action,
+      eventId: safeEventId,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/soc/dispatch-event-alert', requireSuperAdminApi(), async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const id = typeof body.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(body.id) ? body.id : '';
+    const summary = typeof body.summary === 'string' ? body.summary.trim().slice(0, 300) : '';
+    const severity = String(body.severity || '').toUpperCase();
+    const status = String(body.status || 'OPEN').toUpperCase();
+    const category = String(body.category || 'WAF_BLOCK').toUpperCase();
+
+    if (!id || !summary || !['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(severity)) {
+      return res.status(400).json({ error: 'Payload event SOC tidak valid.' });
+    }
+    if (!['OPEN', 'ACKNOWLEDGED', 'RESOLVED'].includes(status)) {
+      return res.status(400).json({ error: 'Status event SOC tidak valid.' });
+    }
+
+    const result = await dispatchSocWebhookAlert(
+      {
+        id,
+        timestamp:
+          typeof body.timestamp === 'string' && body.timestamp.length <= 64
+            ? body.timestamp
+            : new Date().toISOString(),
+        severity: severity as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL',
+        category: category as
+          | 'WAF_BLOCK'
+          | 'BRUTE_FORCE'
+          | 'AUTH_FAILURE'
+          | 'RBAC_VIOLATION'
+          | 'RATE_LIMIT'
+          | 'IP_BLOCKED'
+          | 'POLICY_CHANGE'
+          | 'SESSION_REVOKED'
+          | 'SESSION_HIJACK',
+        ip: typeof body.ip === 'string' ? body.ip.slice(0, 64) : 'unknown',
+        method: typeof body.method === 'string' ? body.method.slice(0, 12) : 'POST',
+        path: typeof body.path === 'string' ? body.path.slice(0, 180) : '/soc',
+        actorEmail: typeof body.actorEmail === 'string' ? body.actorEmail.slice(0, 120) : undefined,
+        actorRole: typeof body.actorRole === 'string' ? (body.actorRole as UserRole) : undefined,
+        summary,
+        details: typeof body.details === 'string' ? body.details.slice(0, 320) : undefined,
+        status: status as SocEventStatus,
+      },
+      {
+        statusOverride: status === 'RESOLVED' ? 'resolved' : 'firing',
+      }
+    );
+    res.json(result);
+  });
+
+  // Structured 404 for unknown API paths so they never fall through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
   // Vite middleware for dev or static dist for production
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, allowedHosts: true },
-      appType: 'spa',
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+        },
+        appType: 'spa',
+      })
+    );
+    vitePromise.catch((err) => {
+      console.error('Vite middleware initialization error:', err);
     });
-    app.use(vite.middlewares);
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     app.use(express.static(path.join(__dirname, 'dist')));
     app.get('*', (_req, res) => {

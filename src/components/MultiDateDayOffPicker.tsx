@@ -10,6 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ModernDatePicker } from './ModernDatePicker';
 import { TIME_SLOTS } from './ScrimArena';
 
 type DayOffMode = 'FULL' | 'SLOT';
@@ -515,19 +516,22 @@ export const MultiDateDayOffPicker: React.FC<MultiDateDayOffPickerProps> = ({
           Pilih Rentang ({mode === 'FULL' ? 'Full Day Off' : 'Off Per Jam'})
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <input
-            type="date"
+          <ModernDatePicker
+            compact
+            clearable
             value={rangeStart}
-            onChange={(e) => setRangeStart(e.target.value)}
-            aria-label="Tanggal mulai day off"
-            className="w-full px-2.5 py-2 bg-[#12161F] border border-white/12 rounded-[4px] font-telemetry text-xs text-[#F8FAFC] focus:outline-none focus:border-[#00F0FF]"
+            onChange={(nextIso) => setRangeStart(nextIso)}
+            placeholder="Tanggal mulai"
+            ariaLabel="Tanggal mulai day off"
           />
-          <input
-            type="date"
+          <ModernDatePicker
+            compact
+            clearable
             value={rangeEnd}
-            onChange={(e) => setRangeEnd(e.target.value)}
-            aria-label="Tanggal selesai day off"
-            className="w-full px-2.5 py-2 bg-[#12161F] border border-white/12 rounded-[4px] font-telemetry text-xs text-[#F8FAFC] focus:outline-none focus:border-[#00F0FF]"
+            minDate={rangeStart || undefined}
+            onChange={(nextIso) => setRangeEnd(nextIso)}
+            placeholder="Tanggal selesai"
+            ariaLabel="Tanggal selesai day off"
           />
         </div>
         <button

@@ -9,6 +9,8 @@ import type {
   CasterWithdrawal,
   GatewayChannel,
   HeroSettings,
+  InAppNotification,
+  LobbyFeeBreakdown,
   Match,
   NewsArticle,
   OrdalDatabase,
@@ -23,15 +25,20 @@ import type {
   SocEventStatus,
   SocOverviewResponse,
   SocPolicy,
+  SocWebhookDispatchResult,
+  SocWebhookStatusResponse,
+  SocWebhookTestResponse,
   Squad,
   TeamProfile,
   Tournament,
   TwoFactorSetupResponse,
+  UserRole,
 } from './types';
 import {
   blockSocIpInFirestore,
   casterDecisionInFirestore,
   challengeScrimInFirestore,
+  completeMagicEmailLinkSignIn,
   createCasterInFirestore,
   createGatewayCheckoutInFirestore,
   createLeagueOpsUserInFirestore,
@@ -40,9 +47,12 @@ import {
   createScrimInFirestore,
   createSquadInFirestore,
   createTournamentInFirestore,
+  deleteCasterInFirestore,
   deleteLeagueOpsUserInFirestore,
   deleteMatchInFirestore,
   deleteNewsInFirestore,
+  deleteNotificationInFirestore,
+  deleteRegisteredUserAccountInFirestore,
   deleteScrimInFirestore,
   deleteSquadInFirestore,
   deleteTournamentInFirestore,
@@ -54,20 +64,35 @@ import {
   getCurrentAuthSession,
   getFullOrdalState,
   getSocOverviewFromFirestore,
+  getStoredMagicLinkEmail,
+  invitePrivilegedUserInFirestore,
+  isPendingMagicEmailLink,
+  markAllNotificationsReadInFirestore,
+  markNotificationReadInFirestore,
   payScrimAsAdminInFirestore,
   proposeScrimRescheduleInFirestore,
+  recordMirroredSocEventInFirestore,
   recordScrimResultInFirestore,
+  registerWithEmailPasswordRole,
   releaseScrimInFirestore,
   requestCasterWithdrawalInFirestore,
   requestScrimRefundInFirestore,
+  resendVerificationEmailInFirebase,
   respondScrimRescheduleInFirestore,
   runSocSelfTestInFirestore,
+  revokeAllOtherSocSessionsInFirestore,
   seedFirestoreIfEmpty,
   selectScrimChallengerInFirestore,
+  sendMagicLoginLinkInFirebase,
+  sendPasswordResetInFirebase,
+  signInWithEmailPasswordRole,
   signInWithGoogleRole,
   signOutAccount,
   simulateSandboxPaymentInFirestore,
   submitPaymentInFirestore,
+  subscribeTeamNotificationsInFirestore,
+  subscribeTeamSquadsInFirestore,
+  syncAdminMarkerForUserInFirestore,
   unblockSocIpInFirestore,
   updateBrandSettingsInFirestore,
   updateCasterBadgesInFirestore,
@@ -83,8 +108,11 @@ import {
   updateSquadInFirestore,
   updateTeamProfileInFirestore,
   updateTournamentInFirestore,
+  updateUserRoleInFirestore,
   updateWithdrawalStatusInFirestore,
   validatePaymentInFirestore,
+  verifyAndSyncEmailUser,
+  type EmailAuthResult,
   type TeamOnboardingPrefillInput,
 } from './lib/firestoreStore';
 import { auth } from './lib/firebase';
@@ -166,6 +194,41 @@ export function isSessionCurrentlyActive(): boolean {
   return activeSessionFlag;
 }
 
+async function getServerAdminHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (auth.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+    } catch {
+      // ignore if token unavailable
+    }
+  }
+  return headers;
+}
+
+async function fetchSocServerApi<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = await getServerAdminHeaders();
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...headers,
+      ...(init?.headers || {}),
+    },
+  });
+  const payload = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(payload?.error || `Server SOC error (HTTP ${res.status}).`);
+  }
+  return payload;
+}
+
 export const api = {
   getState: () => getFullOrdalState(),
   resetState: async (): Promise<OrdalDatabase> => {
@@ -177,14 +240,16 @@ export const api = {
   updateScrimSettings: (data: {
     defaultLobbyFee: number;
     lobbyFeeByGame?: Partial<Record<ScrimGame, number>>;
+    lobbyFeeBreakdown?: LobbyFeeBreakdown;
     applyToOpenScrims?: boolean;
   }) => updateScrimSettingsInFirestore(data),
 
-  // Firebase Auth (Google Sign-In) & Role Sessions
+  // Firebase Auth (Google, Email/Password, & Email Link) & Role Sessions
   authGoogleLogin: async (
-    onboardingTeam?: TeamOnboardingPrefillInput
+    onboardingTeam?: TeamOnboardingPrefillInput,
+    expectedRole?: UserRole
   ): Promise<AuthLoginSuccess> => {
-    const user = await signInWithGoogleRole(onboardingTeam);
+    const user = await signInWithGoogleRole(onboardingTeam, expectedRole);
     setClientCsrfToken('firebase-id-token');
     markSessionActive(true);
     recordLastActivityAt(Date.now());
@@ -195,8 +260,130 @@ export const api = {
       idleTimeoutMs: 30 * 60 * 1000,
     };
   },
-  authLogin: async (_email: string, _password: string): Promise<AuthLoginResponse> => {
-    return api.authGoogleLogin();
+  authEmailPasswordLogin: async (
+    email: string,
+    password: string,
+    onboardingTeam?: TeamOnboardingPrefillInput,
+    expectedRole?: UserRole
+  ): Promise<{
+    authenticated: boolean;
+    user?: AuthUser;
+    emailVerificationRequired?: boolean;
+    email?: string;
+    idleTimeoutMs: number;
+  }> => {
+    const res: EmailAuthResult = await signInWithEmailPasswordRole(
+      email,
+      password,
+      onboardingTeam,
+      expectedRole
+    );
+    if (res.user) {
+      setClientCsrfToken('firebase-id-token');
+      markSessionActive(true);
+      recordLastActivityAt(Date.now());
+      return {
+        authenticated: true,
+        user: res.user,
+        emailVerificationRequired: false,
+        email: res.user.email,
+        idleTimeoutMs: 30 * 60 * 1000,
+      };
+    }
+    return {
+      authenticated: false,
+      emailVerificationRequired: Boolean(res.emailVerificationRequired),
+      email: res.email,
+      idleTimeoutMs: 30 * 60 * 1000,
+    };
+  },
+  authEmailPasswordRegister: async (data: {
+    email: string;
+    password: string;
+    displayName?: string;
+    onboardingTeam?: TeamOnboardingPrefillInput;
+    expectedRole?: UserRole;
+  }): Promise<{
+    authenticated: boolean;
+    user?: AuthUser;
+    emailVerificationRequired: boolean;
+    email: string;
+    idleTimeoutMs: number;
+  }> => {
+    const res = await registerWithEmailPasswordRole(data);
+    if (res.user) {
+      setClientCsrfToken('firebase-id-token');
+      markSessionActive(true);
+      recordLastActivityAt(Date.now());
+      return {
+        authenticated: true,
+        user: res.user,
+        emailVerificationRequired: false,
+        email: res.user.email,
+        idleTimeoutMs: 30 * 60 * 1000,
+      };
+    }
+    return {
+      authenticated: false,
+      emailVerificationRequired: Boolean(res.emailVerificationRequired),
+      email: res.email || data.email,
+      idleTimeoutMs: 30 * 60 * 1000,
+    };
+  },
+  authResendVerificationEmail: () => resendVerificationEmailInFirebase(),
+  authVerifyAndCompleteEmailLogin: async (
+    onboardingTeam?: TeamOnboardingPrefillInput,
+    expectedRole?: UserRole
+  ): Promise<AuthLoginSuccess> => {
+    const user = await verifyAndSyncEmailUser(onboardingTeam, expectedRole);
+    setClientCsrfToken('firebase-id-token');
+    markSessionActive(true);
+    recordLastActivityAt(Date.now());
+    return {
+      mfaRequired: false,
+      user,
+      csrfToken: 'firebase-id-token',
+      idleTimeoutMs: 30 * 60 * 1000,
+    };
+  },
+  authSendPasswordReset: (email: string) => sendPasswordResetInFirebase(email),
+  authSendMagicLoginLink: (
+    email: string,
+    onboardingTeam?: TeamOnboardingPrefillInput,
+    expectedRole?: UserRole
+  ) => sendMagicLoginLinkInFirebase(email, onboardingTeam, expectedRole),
+  isPendingMagicEmailLink: (href?: string) => isPendingMagicEmailLink(href),
+  getStoredMagicLinkEmail: () => getStoredMagicLinkEmail(),
+  authCompleteMagicEmailLink: async (
+    emailOverride?: string,
+    href?: string,
+    expectedRole?: UserRole
+  ): Promise<AuthLoginSuccess> => {
+    const user = await completeMagicEmailLinkSignIn(emailOverride, href, expectedRole);
+    setClientCsrfToken('firebase-id-token');
+    markSessionActive(true);
+    recordLastActivityAt(Date.now());
+    return {
+      mfaRequired: false,
+      user,
+      csrfToken: 'firebase-id-token',
+      idleTimeoutMs: 30 * 60 * 1000,
+    };
+  },
+  authLogin: async (email: string, password: string): Promise<AuthLoginResponse> => {
+    const res = await signInWithEmailPasswordRole(email, password);
+    if (!res.user) {
+      throw new Error('Email akun belum terverifikasi. Silakan periksa email verifikasi Anda.');
+    }
+    setClientCsrfToken('firebase-id-token');
+    markSessionActive(true);
+    recordLastActivityAt(Date.now());
+    return {
+      mfaRequired: false,
+      user: res.user,
+      csrfToken: 'firebase-id-token',
+      idleTimeoutMs: 30 * 60 * 1000,
+    };
   },
   authLoginMfa: async (_mfaToken: string, _code: string): Promise<AuthLoginSuccess> => {
     return api.authGoogleLogin();
@@ -276,9 +463,27 @@ export const api = {
   // Squads
   createSquad: (data: Partial<Squad> & { roster?: string[] | string; captchaToken?: string }) =>
     createSquadInFirestore(data),
-  updateSquad: (id: string, data: Partial<Squad> & { roster?: string[] | string }) =>
-    updateSquadInFirestore(id, data),
+  updateSquad: (
+    id: string,
+    data: Partial<Squad> & { roster?: string[] | string; decisionNote?: string }
+  ) => updateSquadInFirestore(id, data),
   deleteSquad: (id: string) => deleteSquadInFirestore(id),
+
+  // Real-time Team Notifications (Firestore)
+  subscribeTeamNotifications: (
+    uid: string,
+    onUpdate: (notifications: InAppNotification[]) => void
+  ) => subscribeTeamNotificationsInFirestore(uid, onUpdate),
+  subscribeTeamSquads: (
+    uid: string,
+    onUpdate: (
+      squads: Squad[],
+      transitions: Array<{ squad: Squad; decision: 'DITERIMA' | 'DITOLAK' }>
+    ) => void
+  ) => subscribeTeamSquadsInFirestore(uid, onUpdate),
+  markNotificationRead: (id: string) => markNotificationReadInFirestore(id),
+  markAllNotificationsRead: (ids: string[]) => markAllNotificationsReadInFirestore(ids),
+  deleteNotification: (id: string) => deleteNotificationInFirestore(id),
 
   // News
   createNews: (data: Partial<NewsArticle>) => createNewsInFirestore(data),
@@ -294,8 +499,9 @@ export const api = {
     data: {
       challengerTeamName: string;
       challengerTeamLogo: string;
-      challengerRosterCore: string[];
-      challengerRosterSub: string[];
+      challengerCaptainContact: string;
+      challengerRosterCore?: string[];
+      challengerRosterSub?: string[];
       note?: string;
     }
   ) => challengeScrimInFirestore(id, data),
@@ -343,6 +549,7 @@ export const api = {
     isTopCaster?: boolean;
   }) => createCasterInFirestore(data),
   updateCaster: (id: string, data: Partial<Shoutcaster>) => updateCasterInFirestore(id, data),
+  deleteCaster: (id: string) => deleteCasterInFirestore(id),
   updateCasterBadges: (id: string, data: { isVerified?: boolean; isTopCaster?: boolean }) =>
     updateCasterBadgesInFirestore(id, data),
   updateScrimStreamLink: (scrimId: string, youtubeStreamUrl: string) =>
@@ -383,16 +590,26 @@ export const api = {
     createGatewayCheckoutInFirestore(id, channel),
   simulateSandboxPayment: (id: string) => simulateSandboxPaymentInFirestore(id),
 
-  // Super Admin Data Export, Analytics & League Ops Accounts
+  // Super Admin Data Export, Analytics & Centralized Accounts
   getAdminUsers: () => getAdminUsersInFirestore(),
+  invitePrivilegedUser: (data: {
+    displayName: string;
+    email: string;
+    role: 'SUPER_ADMIN' | 'LEAGUE_OPS';
+  }) => invitePrivilegedUserInFirestore(data),
+  updateUserRole: (targetUserId: string, nextRole: 'SUPER_ADMIN' | 'LEAGUE_OPS' | 'TEAM') =>
+    updateUserRoleInFirestore(targetUserId, nextRole),
+  syncAdminMarker: (targetUid: string) => syncAdminMarkerForUserInFirestore(targetUid),
+  deleteRegisteredUser: (targetUserId: string) =>
+    deleteRegisteredUserAccountInFirestore(targetUserId),
   createLeagueOpsUser: (data: { displayName: string; email: string; password?: string }) =>
     createLeagueOpsUserInFirestore(data),
   resetLeagueOpsPassword: async (_id: string, _password: string) => {
-    throw new Error('Akun League Ops masuk menggunakan Google OAuth.');
+    throw new Error('Operator League Ops dapat mengatur ulang password melalui menu "Lupa Password?" pada halaman login.');
   },
   deleteLeagueOpsUser: (id: string) => deleteLeagueOpsUserInFirestore(id),
   resetLeagueOps2fa: async (_id: string) => {
-    throw new Error('Autentikasi 2FA dikelola langsung oleh Google Account operator.');
+    throw new Error('Autentikasi 2FA dikelola langsung oleh penyedia akun (Google/Email) operator.');
   },
   getAuditLogs: (): Promise<{ auditLogs: AuditLogEntry[]; integrity: AuditIntegrityReport }> =>
     getAuditLogsInFirestore(),
@@ -415,12 +632,35 @@ export const api = {
 
   // Super Admin SOC Security Operations Center
   getSocOverview: () => getSocOverviewFromFirestore(),
-  updateSocEventStatus: (id: string, status: SocEventStatus) =>
-    updateSocEventStatusInFirestore(id, status),
+  updateSocEventStatus: async (id: string, status: SocEventStatus) => {
+    const updated = await updateSocEventStatusInFirestore(id, status);
+    if (status === 'RESOLVED' && (updated.severity === 'HIGH' || updated.severity === 'CRITICAL')) {
+      void fetchSocServerApi<SocWebhookDispatchResult>('/api/soc/dispatch-event-alert', {
+        method: 'POST',
+        body: JSON.stringify(updated),
+      }).catch(() => {});
+    }
+    return updated;
+  },
   blockSocIp: (payload: { ip: string; reason: string; durationMinutes?: number | null }) =>
     blockSocIpInFirestore(payload),
   unblockSocIp: (ip: string) => unblockSocIpInFirestore(ip),
   updateSocPolicy: (patch: Partial<SocPolicy>) => updateSocPolicyInFirestore(patch),
-  revokeAllOtherSocSessions: async () => ({ revokedCount: 0 }),
+  revokeAllOtherSocSessions: () => revokeAllOtherSocSessionsInFirestore(),
   runSocSelfTest: () => runSocSelfTestInFirestore(),
+  getSocWebhookStatus: () =>
+    fetchSocServerApi<SocWebhookStatusResponse>('/api/soc/webhook-status', { method: 'GET' }),
+  testIncidentIoAlert: async (
+    action: 'firing' | 'resolved' = 'firing',
+    eventId?: string
+  ): Promise<SocWebhookTestResponse> => {
+    const result = await fetchSocServerApi<SocWebhookTestResponse>('/api/soc/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ action, ...(eventId ? { eventId } : {}) }),
+    });
+    if (result?.event) {
+      await recordMirroredSocEventInFirestore(result.event).catch(() => {});
+    }
+    return result;
+  },
 };

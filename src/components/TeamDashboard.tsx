@@ -19,12 +19,21 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { compressImageDataUrl } from '../lib/imageUpload';
-import type { AuthUser, Match, OrdalDatabase, ScrimGame, ScrimSession, Tournament } from '../types';
+import type {
+  AuthUser,
+  InAppNotification,
+  Match,
+  OrdalDatabase,
+  ScrimGame,
+  ScrimSession,
+  Tournament,
+} from '../types';
 import { OrdalMonogram } from './BrandAssets';
 import { MatchDetailModal, RegisterSquadModal } from './Modals';
 import { PaymentDetailCenter } from './PaymentDetailCenter';
 import { formatRupiah, SCRIM_GAMES, ScrimArena } from './ScrimArena';
 import { SquadProfileModal, type SquadProfileTarget } from './SquadProfileModal';
+import { TeamNotificationBell } from './TeamNotificationBell';
 import { TournamentDetailHub, type TournamentDetailTab } from './TournamentDetailHub';
 
 type TeamTab = 'profile' | 'scrims' | 'tournaments' | 'payments';
@@ -32,11 +41,16 @@ type TeamTab = 'profile' | 'scrims' | 'tournaments' | 'payments';
 interface TeamDashboardProps {
   user: AuthUser;
   db: OrdalDatabase;
+  notifications?: InAppNotification[];
+  onMarkNotificationRead?: (id: string) => void | Promise<void>;
+  onMarkAllNotificationsRead?: () => void | Promise<void>;
+  onDeleteNotification?: (id: string) => void | Promise<void>;
   onUserUpdated: (user: AuthUser) => void;
   onRefresh: () => Promise<void>;
   onCreateSquad: (payload: {
     name: string;
     tag: string;
+    logoUrl: string;
     tournamentId: string;
     captainIgn: string;
     captainContact: string;
@@ -113,6 +127,10 @@ function getTeamScrimStatusMeta(sc: ScrimSession, teamNameUpper: string) {
 export const TeamDashboard: React.FC<TeamDashboardProps> = ({
   user,
   db,
+  notifications = [],
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onDeleteNotification,
   onUserUpdated,
   onRefresh,
   onCreateSquad,
@@ -477,7 +495,7 @@ export const TeamDashboard: React.FC<TeamDashboardProps> = ({
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Buka menu team"
-              className="lg:hidden p-2 border border-white/15 rounded-[4px] text-[#F8FAFC] cursor-pointer"
+              className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center border border-white/15 rounded-[4px] text-[#F8FAFC] cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -488,14 +506,23 @@ export const TeamDashboard: React.FC<TeamDashboardProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onBackToSite()}
-            className="inline-flex items-center gap-1.5 font-telemetry text-[11px] font-bold uppercase tracking-[0.06em] text-[#00F0FF] hover:underline whitespace-nowrap cursor-pointer"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            Website Publik
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <TeamNotificationBell
+              notifications={notifications}
+              onMarkRead={(id) => onMarkNotificationRead?.(id)}
+              onMarkAllRead={() => onMarkAllNotificationsRead?.()}
+              onDeleteNotification={(id) => onDeleteNotification?.(id)}
+              onInspectNotification={() => setActiveTab('tournaments')}
+            />
+            <button
+              type="button"
+              onClick={() => onBackToSite()}
+              className="inline-flex items-center gap-1.5 font-telemetry text-[11px] font-bold uppercase tracking-[0.06em] text-[#00F0FF] hover:underline whitespace-nowrap cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Website Publik
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-[1280px] w-full mx-auto space-y-8">
@@ -585,10 +612,10 @@ export const TeamDashboard: React.FC<TeamDashboardProps> = ({
                 {onboardingSteps.map((step) => (
                   <div
                     key={step.id}
-                    className={`p-3.5 rounded-[4px] border flex flex-col justify-between gap-3 ${
+                    className={`p-3.5 rounded-[4px] border flex flex-col justify-between gap-3 transition-colors ${
                       step.done
-                        ? 'bg-[#0A0C10]/60 border-[#CCFF00]/30'
-                        : 'bg-[#0A0C10] border-white/[0.08]'
+                        ? 'bg-[#0A0C10]/35 border-[#CCFF00]/25'
+                        : 'bg-[#0A0C10]/70 border-white/[0.08]'
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -633,7 +660,7 @@ export const TeamDashboard: React.FC<TeamDashboardProps> = ({
                     Identitas Tim
                   </h1>
                   <p className="text-xs text-[#94A3B8] mt-0.5">
-                    Data ini otomatis mengisi form booking Scrim All Game dan pendaftaran Turnamen.
+                    Scrim memakai Nama, Logo &amp; Kontak Kapten. Turnamen mewajibkan Nama, Tag, Logo, Kontak Kapten &amp; Roster.
                   </p>
                 </div>
 
@@ -689,16 +716,29 @@ export const TeamDashboard: React.FC<TeamDashboardProps> = ({
                     <label className="block font-telemetry text-[11px] uppercase text-[#94A3B8] mb-1.5">
                       Logo Tim
                     </label>
-                    <label className="w-full min-h-[42px] px-3 py-2 bg-[#0A0C10] border border-white/15 hover:border-[#00F0FF] rounded-[4px] flex items-center justify-center gap-1.5 font-telemetry text-xs text-[#F8FAFC] cursor-pointer">
-                      <Upload className="w-3.5 h-3.5 text-[#00F0FF]" />
-                      <span>{teamLogo ? 'Ganti Logo' : 'Upload Logo'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => handleUploadLogo(e.target.files?.[0])}
-                        className="hidden"
-                      />
-                    </label>
+                    <div className="flex items-center gap-2.5">
+                      {teamLogo ? (
+                        <img
+                          src={teamLogo}
+                          alt={teamName || 'Logo Tim'}
+                          className="w-[42px] h-[42px] rounded-[4px] object-cover border border-[#00F0FF]/40 shrink-0 bg-[#0A0C10]"
+                        />
+                      ) : (
+                        <div className="w-[42px] h-[42px] rounded-[4px] border border-white/15 bg-[#0A0C10] flex items-center justify-center font-display text-xs font-bold uppercase text-[#94A3B8] shrink-0">
+                          {teamTag.slice(0, 3) || 'ORD'}
+                        </div>
+                      )}
+                      <label className="flex-1 min-h-[42px] px-3 py-2 bg-[#0A0C10] border border-white/15 hover:border-[#00F0FF] rounded-[4px] flex items-center justify-center gap-1.5 font-telemetry text-xs text-[#F8FAFC] cursor-pointer transition-colors">
+                        <Upload className="w-3.5 h-3.5 text-[#00F0FF]" />
+                        <span>{teamLogo ? 'Ganti Logo' : 'Upload Logo'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleUploadLogo(e.target.files?.[0])}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
                 </div>
 
@@ -948,7 +988,7 @@ export const TeamDashboard: React.FC<TeamDashboardProps> = ({
                             {sc.challengerTeamName || 'OPEN LOBBY'}
                           </div>
                           <div className="font-telemetry text-xs text-[#94A3B8]">
-                            Patungan: <span className="text-[#CCFF00] font-bold tabular-nums">{formatRupiah(sc.splitCostPerTeam)}/tim</span>
+                            <span>Rincian biaya (Lobby Fee &amp; tarif caster) tampil detail di step payment</span>
                             {sc.resultRecorded && (
                               <span className="ml-2 text-[#00F0FF] font-bold tabular-nums">
                                 · SKOR AKHIR: {sc.hostScore} - {sc.challengerScore}
@@ -1075,10 +1115,10 @@ export const TeamDashboard: React.FC<TeamDashboardProps> = ({
                       const trn = db.tournaments.find((t) => t.id === sq.tournamentId);
                       const checkInLabel =
                         sq.checkInStatus === 'CHECKED IN'
-                          ? 'TERVERIFIKASI CHECK-IN'
+                          ? 'DITERIMA · CHECKED IN'
                           : sq.checkInStatus === 'DISQUALIFIED'
-                            ? 'DISKUALIFIKASI'
-                            : 'MENUNGGU CHECK-IN';
+                            ? 'DITOLAK · DISKUALIFIKASI'
+                            : 'MENUNGGU VERIFIKASI';
                       return (
                         <div
                           key={sq.id}
@@ -1093,17 +1133,28 @@ export const TeamDashboard: React.FC<TeamDashboardProps> = ({
                                     ? 'text-[#00F0FF]'
                                     : sq.checkInStatus === 'DISQUALIFIED'
                                       ? 'text-[#FF2E5B]'
-                                      : 'text-[#CCFF00]'
+                                      : 'text-[#FACC15]'
                                 }`}
                               >
                                 {checkInLabel}
                               </span>
                             </div>
-                            <div className="font-display text-lg font-bold uppercase text-[#F8FAFC]">
-                              {trn?.name || sq.tournamentId}
-                            </div>
-                            <div className="font-telemetry text-xs text-[#94A3B8]">
-                              Squad: {sq.name} [{sq.tag}] · Kapten: {sq.captainIgn}
+                            <div className="flex items-center gap-3">
+                              {sq.logoUrl && (
+                                <img
+                                  src={sq.logoUrl}
+                                  alt={sq.name}
+                                  className="w-10 h-10 rounded-full object-cover border border-[#00F0FF]/40 shrink-0"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-display text-lg font-bold uppercase text-[#F8FAFC] truncate">
+                                  {trn?.name || sq.tournamentId}
+                                </div>
+                                <div className="font-telemetry text-xs text-[#94A3B8] truncate">
+                                  Squad: {sq.name} [{sq.tag}] · Kapten: {sq.captainIgn}
+                                </div>
+                              </div>
                             </div>
                           </div>
 

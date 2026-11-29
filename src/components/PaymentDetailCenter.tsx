@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { api } from '../api';
+import { sanitizeImageSrc } from '../lib/urlSafety';
 import type {
   AuthUser,
   GatewayChannel,
@@ -399,9 +400,13 @@ export const PaymentDetailCenter: React.FC<PaymentDetailCenterProps> = ({
     setModalError('');
     setSimulatingSandbox(true);
     try {
-      await api.simulateSandboxPayment(selectedPayment.id);
+      const res = await api.simulateSandboxPayment(selectedPayment.id);
       await onRefresh();
-      onNotify(`Settlement otomatis ${selectedPayment.invoiceNumber} berhasil terverifikasi!`);
+      onNotify(
+        res.payment.status === 'VERIFIED'
+          ? `Settlement otomatis ${selectedPayment.invoiceNumber} berhasil terverifikasi!`
+          : `Pembayaran sandbox ${selectedPayment.invoiceNumber} tercatat! Menunggu validasi Super Admin.`
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Gagal menyimulasikan settlement gateway.');
     } finally {
@@ -527,18 +532,20 @@ export const PaymentDetailCenter: React.FC<PaymentDetailCenterProps> = ({
             <History className="w-3.5 h-3.5" />
             History Payment ({flattenedHistory.length})
           </button>
-          <button
-            type="button"
-            onClick={() => setSubView('ledger')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[3px] font-telemetry text-xs font-bold uppercase tracking-[0.06em] transition-colors cursor-pointer ${
-              subView === 'ledger'
-                ? 'bg-[#38BDF8] text-[#0A0C10]'
-                : 'text-[#94A3B8] hover:text-[#F8FAFC]'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            Settlement Ledger ({ledger.length})
-          </button>
+          {role === 'SUPER_ADMIN' && (
+            <button
+              type="button"
+              onClick={() => setSubView('ledger')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[3px] font-telemetry text-xs font-bold uppercase tracking-[0.06em] transition-colors cursor-pointer ${
+                subView === 'ledger'
+                  ? 'bg-[#38BDF8] text-[#0A0C10]'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Settlement Ledger ({ledger.length})
+            </button>
+          )}
         </div>
       </div>
 
@@ -846,8 +853,8 @@ export const PaymentDetailCenter: React.FC<PaymentDetailCenterProps> = ({
         </div>
       )}
 
-      {/* VIEW 3: DOUBLE-ENTRY SETTLEMENT LEDGER */}
-      {subView === 'ledger' && (
+      {/* VIEW 3: DOUBLE-ENTRY SETTLEMENT LEDGER (SUPER_ADMIN ONLY) */}
+      {subView === 'ledger' && role === 'SUPER_ADMIN' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {(role === 'SUPER_ADMIN'
@@ -1083,6 +1090,39 @@ export const PaymentDetailCenter: React.FC<PaymentDetailCenterProps> = ({
                 <div className="px-4 py-2.5 border-b border-white/[0.08] font-telemetry text-[11px] font-bold uppercase tracking-[0.08em] text-[#94A3B8]">
                   Rincian Tagihan / Invoice
                 </div>
+                {selectedPayment.category === 'SCRIM_SPLIT_BILL' &&
+                  role !== 'CASTER' &&
+                  (typeof selectedPayment.casterFeeShare === 'number' ||
+                    typeof selectedPayment.platformFeeShare === 'number') && (
+                    <div className="px-4 py-3 bg-[#12161F]/70 border-b border-white/[0.08] grid grid-cols-1 sm:grid-cols-2 gap-3 font-telemetry text-xs">
+                      <div className="p-2.5 bg-[#0A0C10] border border-white/[0.06] rounded-[4px] space-y-0.5">
+                        <div className="text-[10px] uppercase tracking-[0.06em] text-[#94A3B8]">
+                          Tarif Shoutcaster (100% Sesi · 50% Tim)
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[11px] text-[#E2E2E8]">
+                            100%: {formatRupiah((selectedPayment.casterFeeShare || 0) * 2)}
+                          </span>
+                          <span className="font-bold text-[#CCFF00] tabular-nums">
+                            50%: {formatRupiah(selectedPayment.casterFeeShare || 0)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="p-2.5 bg-[#0A0C10] border border-white/[0.06] rounded-[4px] space-y-0.5">
+                        <div className="text-[10px] uppercase tracking-[0.06em] text-[#94A3B8]">
+                          Lobby Fee (100% Sesi · 50% Tim)
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[11px] text-[#E2E2E8]">
+                            100%: {formatRupiah((selectedPayment.platformFeeShare || 0) * 2)}
+                          </span>
+                          <span className="font-bold text-[#00F0FF] tabular-nums">
+                            50%: {formatRupiah(selectedPayment.platformFeeShare || 0)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 <div className="divide-y divide-white/[0.06]">
                   {selectedPayment.lineItems.map((item, idx) => (
                     <div
@@ -1165,18 +1205,23 @@ export const PaymentDetailCenter: React.FC<PaymentDetailCenterProps> = ({
                       {selectedPayment.validationNote}
                     </div>
                   )}
-                  {selectedPayment.proofImageUrl && (
-                    <div className="space-y-1.5">
-                      <div className="font-telemetry text-[10px] uppercase text-[#94A3B8]">
-                        Lampiran Bukti Transfer
+                  {(() => {
+                    const safeProofUrl = sanitizeImageSrc(selectedPayment.proofImageUrl);
+                    if (!safeProofUrl) return null;
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="font-telemetry text-[10px] uppercase text-[#94A3B8]">
+                          Lampiran Bukti Transfer
+                        </div>
+                        <img
+                          src={safeProofUrl}
+                          alt={`Bukti ${selectedPayment.invoiceNumber}`}
+                          referrerPolicy="no-referrer"
+                          className="max-h-60 rounded-[4px] border border-white/15 object-contain bg-[#12161F]"
+                        />
                       </div>
-                      <img
-                        src={selectedPayment.proofImageUrl}
-                        alt={`Bukti ${selectedPayment.invoiceNumber}`}
-                        className="max-h-60 rounded-[4px] border border-white/15 object-contain bg-[#12161F]"
-                      />
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               )}
 

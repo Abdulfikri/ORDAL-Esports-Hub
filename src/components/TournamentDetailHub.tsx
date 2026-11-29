@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useMatchNotifications } from '../hooks/useMatchNotifications';
+import { sanitizeImageSrc } from '../lib/urlSafety';
 import type { GameTitle, Match, MatchStatus, Squad, Tournament } from '../types';
 import { OrdalMonogram } from './BrandAssets';
 import { LiveBracketCanvas } from './LiveBracketCanvas';
@@ -671,15 +672,27 @@ export const TournamentDetailHub: React.FC<TournamentDetailHubProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-9 h-9 rounded-[4px] bg-[#12161F] border border-[#00F0FF]/35 flex items-center justify-center font-telemetry text-xs font-bold text-[#00F0FF] shrink-0">
-                            #{sq.seed}
-                          </div>
+                          {(() => {
+                            const safeSquadLogo = sanitizeImageSrc(sq.logoUrl);
+                            return safeSquadLogo ? (
+                              <img
+                                src={safeSquadLogo}
+                                alt={sq.name}
+                                referrerPolicy="no-referrer"
+                                className="w-9 h-9 rounded-[4px] object-cover border border-[#00F0FF]/35 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-[4px] bg-[#12161F] border border-[#00F0FF]/35 flex items-center justify-center font-telemetry text-xs font-bold text-[#00F0FF] shrink-0">
+                                #{sq.seed}
+                              </div>
+                            );
+                          })()}
                           <div className="min-w-0">
                             <div className="font-display text-base font-bold uppercase text-[#F8FAFC] hover:text-[#00F0FF] truncate transition-colors">
                               {sq.name}
                             </div>
                             <div className="font-telemetry text-[11px] text-[#94A3B8]">
-                              [{sq.tag}] · Kapten: {sq.captainIgn}
+                              [{sq.tag}] · Seed #{sq.seed} · Kapten: {sq.captainIgn}
                             </div>
                           </div>
                         </div>

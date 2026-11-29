@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Award, ShieldCheck, X } from 'lucide-react';
+import { Award, ShieldCheck, Upload, X } from 'lucide-react';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useMatchNotifications } from '../hooks/useMatchNotifications';
+import { compressImageDataUrl } from '../lib/imageUpload';
 import type { Match, TeamProfile, Tournament } from '../types';
 import { MatchNotificationButton } from './MatchNotificationButton';
 import { TURNSTILE_SITE_KEY, TurnstileWidget } from './TurnstileWidget';
@@ -159,6 +160,7 @@ interface RegisterSquadModalProps {
   onSubmit: (payload: {
     name: string;
     tag: string;
+    logoUrl: string;
     tournamentId: string;
     captainIgn: string;
     captainContact: string;
@@ -177,6 +179,7 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
 }) => {
   const [name, setName] = useState('');
   const [tag, setTag] = useState('');
+  const [teamLogo, setTeamLogo] = useState('');
   const teamGame = teamProfile?.primaryGame;
   const scopedTournaments = React.useMemo(
     () => (teamGame ? tournaments.filter((t) => t.game === teamGame) : tournaments),
@@ -207,7 +210,9 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
     teamProfile &&
       teamProfile.teamName.trim() &&
       teamProfile.teamTag.trim() &&
+      teamProfile.teamLogo.trim() &&
       teamProfile.captainIgn.trim() &&
+      teamProfile.captainContact.trim() &&
       teamProfile.rosterCore.length > 0
   );
 
@@ -229,6 +234,7 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
     if (teamProfile) {
       setName(teamProfile.teamName);
       setTag(teamProfile.teamTag);
+      setTeamLogo(teamProfile.teamLogo || '');
       setCaptainIgn(teamProfile.captainIgn);
       setCaptainContact(teamProfile.captainContact);
       const combinedRoster = [...teamProfile.rosterCore, ...teamProfile.rosterSub];
@@ -258,6 +264,17 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const handleUploadTeamLogo = async (file?: File) => {
+    if (!file) return;
+    try {
+      const compressed = await compressImageDataUrl(file);
+      setTeamLogo(compressed);
+      setError('');
+    } catch {
+      setError('Gagal memproses file logo tim. Gunakan gambar PNG/JPG yang valid.');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isGameMismatch && selectedTournament && teamGame) {
@@ -270,8 +287,20 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
       setError('Turnamen ini sudah ditutup atau kuota penuh. Pilih turnamen dengan status Dibuka.');
       return;
     }
-    if (!name.trim() || !tag.trim() || !captainIgn.trim()) {
-      setError('Nama squad, tag (maks 5 huruf), dan Nickname / ID Kapten wajib diisi.');
+    if (!name.trim() || !tag.trim()) {
+      setError('Nama tim dan tag tim (maks 5 huruf) wajib diisi.');
+      return;
+    }
+    if (!teamLogo.trim()) {
+      setError('Logo tim wajib diunggah sebelum mendaftar turnamen.');
+      return;
+    }
+    if (!captainIgn.trim() || !captainContact.trim()) {
+      setError('Nickname kapten dan kontak kapten tim (WhatsApp/Discord) wajib diisi.');
+      return;
+    }
+    if (parsedRoster.length === 0) {
+      setError('Roster tim wajib diisi (minimal 1 pemain).');
       return;
     }
     if (TURNSTILE_SITE_KEY && !captchaToken) {
@@ -281,19 +310,20 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
     setError('');
     setSubmitting(true);
     try {
-      const finalRoster = parsedRoster.length > 0 ? parsedRoster : [captainIgn.trim()];
       await onSubmit({
         name: name.trim(),
         tag: tag.trim().toUpperCase().slice(0, 5),
+        logoUrl: teamLogo,
         tournamentId: selectedTournament?.id || 'trn-001',
         captainIgn: captainIgn.trim(),
         captainContact: captainContact.trim(),
-        roster: finalRoster,
+        roster: parsedRoster,
         ...(captchaToken ? { captchaToken } : {}),
       });
       if (!teamProfile) {
         setName('');
         setTag('');
+        setTeamLogo('');
         setCaptainIgn('');
         setCaptainContact('');
         setRosterInput('');
@@ -412,16 +442,29 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
           {hasSyncedProfileRoster && !editingSquadFields ? (
             <div className="p-4 bg-[#0A0C10] border border-[#00F0FF]/30 rounded-[6px] space-y-3">
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-telemetry text-[10px] font-bold uppercase tracking-[0.08em] text-[#CCFF00]">
-                    TERISI OTOMATIS DARI PROFIL TIM
-                  </div>
-                  <div className="mt-1 font-display text-lg font-bold uppercase text-[#F8FAFC] truncate">
-                    [{tag}] {name}
-                  </div>
-                  <div className="mt-0.5 font-telemetry text-xs text-[#94A3B8]">
-                    Kapten: <span className="text-[#F8FAFC]">{captainIgn}</span>
-                    {captainContact ? ` · ${captainContact}` : ''}
+                <div className="flex items-center gap-3 min-w-0">
+                  {teamLogo ? (
+                    <img
+                      src={teamLogo}
+                      alt={name}
+                      className="w-11 h-11 rounded-full object-cover border border-[#00F0FF]/45 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-full bg-[#12161F] border border-white/15 flex items-center justify-center font-display text-sm font-bold text-[#00F0FF] shrink-0">
+                      {tag.slice(0, 3) || 'TM'}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-telemetry text-[10px] font-bold uppercase tracking-[0.08em] text-[#CCFF00]">
+                      TERISI OTOMATIS DARI PROFIL TIM
+                    </div>
+                    <div className="mt-0.5 font-display text-lg font-bold uppercase text-[#F8FAFC] truncate">
+                      [{tag}] {name}
+                    </div>
+                    <div className="mt-0.5 font-telemetry text-xs text-[#94A3B8]">
+                      Kapten: <span className="text-[#F8FAFC]">{captainIgn}</span> ·{' '}
+                      <span className="text-[#00F0FF]">{captainContact}</span>
+                    </div>
                   </div>
                 </div>
                 <button
@@ -429,7 +472,7 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
                   onClick={() => setEditingSquadFields(true)}
                   className="px-3 py-1.5 bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 rounded-[4px] font-telemetry text-[11px] font-semibold uppercase text-[#00F0FF] cursor-pointer whitespace-nowrap"
                 >
-                  Ubah Roster
+                  Ubah Data Tim
                 </button>
               </div>
               <div className="pt-2 border-t border-white/[0.06]">
@@ -453,7 +496,7 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
               {hasSyncedProfileRoster && (
                 <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#0A0C10] border border-white/10 rounded-[4px]">
                   <span className="font-telemetry text-[11px] text-[#94A3B8]">
-                    Perubahan roster di sini otomatis ikut memperbarui Profil Tim Anda.
+                    Perubahan di sini otomatis ikut memperbarui Profil Tim Anda.
                   </span>
                   <button
                     type="button"
@@ -468,10 +511,11 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="sm:col-span-2">
                   <label className="block font-telemetry text-xs font-semibold uppercase tracking-[0.08em] text-[#94A3B8] mb-1.5">
-                    Nama Squad
+                    Nama Tim / Squad <span className="text-[#FF2E5B]">*</span>
                   </label>
                   <input
                     type="text"
+                    required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Contoh: GARUDA ESPORTS"
@@ -480,10 +524,11 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
                 </div>
                 <div>
                   <label className="block font-telemetry text-xs font-semibold uppercase tracking-[0.08em] text-[#94A3B8] mb-1.5">
-                    Tag (3-5 Huruf)
+                    Tag (3-5 Huruf) <span className="text-[#FF2E5B]">*</span>
                   </label>
                   <input
                     type="text"
+                    required
                     maxLength={5}
                     value={tag}
                     onChange={(e) => setTag(e.target.value.toUpperCase())}
@@ -493,13 +538,43 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
                 </div>
               </div>
 
+              <div>
+                <label className="block font-telemetry text-xs font-semibold uppercase tracking-[0.08em] text-[#94A3B8] mb-1.5">
+                  Logo Tim <span className="text-[#FF2E5B]">*</span>
+                </label>
+                <div className="flex items-center gap-3">
+                  {teamLogo ? (
+                    <img
+                      src={teamLogo}
+                      alt={name || 'Logo Tim'}
+                      className="w-11 h-11 rounded-full object-cover border border-[#00F0FF]/50 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-full bg-[#0A0C10] border border-dashed border-white/20 flex items-center justify-center font-telemetry text-[10px] text-[#94A3B8] shrink-0">
+                      LOGO
+                    </div>
+                  )}
+                  <label className="flex-1 min-h-[42px] px-3.5 py-2 bg-[#0A0C10] border border-white/15 hover:border-[#00F0FF] rounded-[4px] flex items-center justify-center gap-2 font-telemetry text-xs text-[#F8FAFC] cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#00F0FF]" />
+                    <span>{teamLogo ? 'Logo Tim Siap (Klik untuk ganti)' : 'Upload Logo Tim (Wajib)'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleUploadTeamLogo(e.target.files?.[0])}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-telemetry text-xs font-semibold uppercase tracking-[0.08em] text-[#94A3B8] mb-1.5">
-                    Nickname / ID In-Game Kapten
+                    Nickname / ID Kapten <span className="text-[#FF2E5B]">*</span>
                   </label>
                   <input
                     type="text"
+                    required
                     value={captainIgn}
                     onChange={(e) => setCaptainIgn(e.target.value)}
                     placeholder="GRD_Kael / ID 102938"
@@ -508,10 +583,11 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
                 </div>
                 <div>
                   <label className="block font-telemetry text-xs font-semibold uppercase tracking-[0.08em] text-[#94A3B8] mb-1.5">
-                    Kontak WhatsApp / Discord
+                    Kontak Kapten Tim (WA / Discord) <span className="text-[#FF2E5B]">*</span>
                   </label>
                   <input
                     type="text"
+                    required
                     value={captainContact}
                     onChange={(e) => setCaptainContact(e.target.value)}
                     placeholder="0812xxxx / discord: kael.grd"
@@ -523,14 +599,21 @@ export const RegisterSquadModal: React.FC<RegisterSquadModalProps> = ({
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="block font-telemetry text-xs font-semibold uppercase tracking-[0.08em] text-[#94A3B8]">
-                    Daftar Pemain (Pisahkan dengan koma)
+                    Roster Tim / Daftar Pemain (Pisahkan koma) <span className="text-[#FF2E5B]">*</span>
                   </label>
-                  <span className="font-telemetry text-[11px] font-bold text-[#00F0FF] tabular-nums">
-                    {parsedRoster.length > 0 ? `${parsedRoster.length} pemain terisi` : 'Opsional jika 1v1'}
+                  <span
+                    className={`font-telemetry text-[11px] font-bold tabular-nums ${
+                      parsedRoster.length > 0 ? 'text-[#00F0FF]' : 'text-[#FF2E5B]'
+                    }`}
+                  >
+                    {parsedRoster.length > 0
+                      ? `${parsedRoster.length} pemain terisi`
+                      : 'Wajib diisi · min. 1 pemain'}
                   </span>
                 </div>
                 <textarea
                   rows={2}
+                  required
                   value={rosterInput}
                   onChange={(e) => setRosterInput(e.target.value)}
                   placeholder="GRD_Kael, GRD_Raka, GRD_Nox, GRD_Vyn, GRD_Zed"

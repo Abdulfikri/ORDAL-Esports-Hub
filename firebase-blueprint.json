@@ -209,6 +209,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 100 },
         "tag": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "logoUrl": { "type": "string", "maxLength": 600000 },
         "tournamentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "captainIgn": { "type": "string", "minLength": 1, "maxLength": 80 },
         "roster": { "type": "array" },
@@ -312,6 +313,24 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "game", "date", "timeSlot", "mode", "status", "casterId", "casterName", "casterRate", "casterApprovalStatus", "platformFee", "totalCost", "splitCostPerTeam", "hostTeamName", "hostTeamLogo", "hostRosterCore", "hostRosterSub", "challengerTeamName", "challengerTeamLogo", "challengerRosterCore", "challengerRosterSub", "hostPaid", "challengerPaid", "createdAt"]
+    },
+    "ScrimContact": {
+      "title": "ScrimContact",
+      "description": "Isolated captain contact PII for scrim host, challengers, and applicants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scrimId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "side": { "type": "string", "enum": ["host", "challenger", "applicant"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "challengerUserId": { "type": "string", "maxLength": 128 },
+        "casterUid": { "type": "string", "maxLength": 128 },
+        "applicationId": { "type": "string", "maxLength": 128 },
+        "captainContact": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "scrimId", "side", "ownerUid", "hostUserId", "captainContact", "updatedAt"]
     },
     "CasterWithdrawal": {
       "title": "CasterWithdrawal",
@@ -493,6 +512,43 @@
       "properties": {
         "ok": { "type": "boolean" }
       }
+    },
+    "InAppNotification": {
+      "title": "InAppNotification",
+      "description": "Real-time in-app notification for team tournament registration approval or rejection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["TOURNAMENT_REGISTRATION_APPROVED", "TOURNAMENT_REGISTRATION_REJECTED"] },
+        "decision": { "type": "string", "enum": ["DITERIMA", "DITOLAK"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "tournamentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tournamentName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "squadId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "squadName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "squadTag": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "note": { "type": "string", "maxLength": 400 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "readAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "recipientUid",
+        "type",
+        "decision",
+        "title",
+        "message",
+        "tournamentId",
+        "tournamentName",
+        "squadId",
+        "squadName",
+        "squadTag",
+        "read",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -534,7 +590,11 @@
     },
     "/scrims/{scrimId}": {
       "schema": { "$ref": "#/entities/ScrimSession" },
-      "description": "Public scrim lobbies, bookings, rosters, and match results without email PII."
+      "description": "Public scrim lobbies, bookings, rosters, and match results without email or phone PII."
+    },
+    "/scrimContacts/{contactId}": {
+      "schema": { "$ref": "#/entities/ScrimContact" },
+      "description": "Private scrim captain contact PII isolated to involved teams, assigned caster, and Super Admin."
     },
     "/withdrawals/{withdrawalId}": {
       "schema": { "$ref": "#/entities/CasterWithdrawal" },
@@ -567,6 +627,10 @@
     "/socSettings/{settingId}": {
       "schema": { "$ref": "#/entities/SocPolicyDoc" },
       "description": "SOC policy settings restricted to Super Admin."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/InAppNotification" },
+      "description": "Real-time team in-app notifications for tournament registration status changes."
     },
     "/test/{docId}": {
       "schema": { "$ref": "#/entities/ConnectionCheck" },

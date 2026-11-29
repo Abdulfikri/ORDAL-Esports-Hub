@@ -1,11 +1,14 @@
 import crypto from 'crypto';
+import dns from 'dns/promises';
 import fs from 'fs';
+import net from 'net';
 import path from 'path';
 import type express from 'express';
 import type {
   AuditIntegrityReport,
   ProductionSecurityCheck,
   SocActiveSession,
+  SocAlertProvider,
   SocBlockedIp,
   SocCategory,
   SocEvent,
@@ -13,6 +16,9 @@ import type {
   SocOverviewResponse,
   SocPolicy,
   SocSeverity,
+  SocWebhookDispatchResult,
+  SocWebhookStatusResponse,
+  SocWebhookTestResponse,
   UserRole,
 } from './src/types';
 
@@ -46,7 +52,68 @@ export function getClientIp(req: express.Request): string {
 }
 
 export function isLoopbackIp(ip: string): boolean {
-  return ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+  const clean = String(ip || '').trim().replace(/^::ffff:/, '').toLowerCase();
+  return clean === '127.0.0.1' || clean === '::1' || clean === 'localhost';
+}
+
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = String(rawIp || '').trim().replace(/^::ffff:/i, '').toLowerCase();
+  if (!ip) return true;
+  const ipVersion = net.isIP(ip);
+  if (ipVersion === 4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // Link-local & cloud metadata 169.254.169.254
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+    if (a >= 224) return true; // Multicast & reserved
+    return false;
+  }
+  if (ipVersion === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // Unique local fc00::/7
+    if (/^fe[89ab]/.test(ip)) return true; // Link-local fe80::/10
+    if (ip.startsWith('ff')) return true; // Multicast
+    return false;
+  }
+  return true;
+}
+
+export async function resolveSafePublicWebhookUrl(rawUrl: string): Promise<string | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  if (parsed.protocol !== 'https:') return null;
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.localhost')
+  ) {
+    return null;
+  }
+  if (net.isIP(hostname)) {
+    return isPrivateOrReservedIp(hostname) ? null : parsed.toString();
+  }
+  try {
+    const records = await dns.lookup(hostname, { all: true });
+    if (!records || records.length === 0) return null;
+    if (records.some((r) => isPrivateOrReservedIp(r.address))) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 function ensureDataDir() {
@@ -115,41 +182,372 @@ export function saveSocStore(store: SocStore) {
   }
 }
 
-async function dispatchSocWebhookAlert(event: SocEvent): Promise<void> {
-  if (event.severity !== 'HIGH' && event.severity !== 'CRITICAL') return;
-  const rawUrl = (process.env.SOC_ALERT_WEBHOOK_URL || '').trim();
-  const lower = rawUrl.toLowerCase();
-  if (
-    !rawUrl ||
+function isUnconfiguredPlaceholder(raw: string): boolean {
+  const val = raw.trim();
+  const lower = val.toLowerCase();
+  return (
+    !val ||
     lower === 'secret value' ||
     lower === 'your_secret_here' ||
     lower === 'placeholder' ||
-    rawUrl.startsWith('CHANGE_ME_') ||
-    rawUrl.startsWith('MY_')
-  ) {
-    return;
-  }
+    val.startsWith('CHANGE_ME_') ||
+    val.startsWith('MY_')
+  );
+}
+
+function getSafeSourceUrl(): string | undefined {
+  const rawAppUrl = (process.env.APP_URL || '').trim();
+  if (isUnconfiguredPlaceholder(rawAppUrl)) return undefined;
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && !isLoopbackIp(parsed.hostname)) {
-      return;
-    }
-    await fetch(parsed.toString(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'ORDAL-SOC-Alert/1.0',
-      },
-      body: JSON.stringify({
-        text: `[ORDAL SOC ${event.severity}] ${event.category}: ${event.summary}`,
-        source: 'ORDAL_SOC',
-        event,
-      }),
-      signal: AbortSignal.timeout(4000),
-    });
+    const parsed = new URL(rawAppUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    parsed.pathname = '/admin';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
   } catch {
-    // Never break request lifecycle if external webhook is unreachable
+    return undefined;
   }
+}
+
+export function resolveConfiguredSocAlertTarget(): {
+  configured: boolean;
+  provider: SocAlertProvider;
+  rawUrl: string;
+  bearerToken: string;
+  targetHost: string | null;
+  hasTokenInUrl: boolean;
+  hasBearerToken: boolean;
+} {
+  const incidentIoUrl = (process.env.INCIDENT_IO_ALERT_URL || '').trim();
+  const genericUrl = (process.env.SOC_ALERT_WEBHOOK_URL || '').trim();
+  const rawUrl = !isUnconfiguredPlaceholder(incidentIoUrl)
+    ? incidentIoUrl
+    : !isUnconfiguredPlaceholder(genericUrl)
+      ? genericUrl
+      : '';
+
+  const rawBearer = (
+    process.env.INCIDENT_IO_ALERT_TOKEN ||
+    process.env.SOC_ALERT_WEBHOOK_TOKEN ||
+    ''
+  ).trim();
+  const bearerToken = isUnconfiguredPlaceholder(rawBearer) ? '' : rawBearer;
+
+  if (!rawUrl) {
+    return {
+      configured: false,
+      provider: 'none',
+      rawUrl: '',
+      bearerToken,
+      targetHost: null,
+      hasTokenInUrl: false,
+      hasBearerToken: Boolean(bearerToken),
+    };
+  }
+
+  let parsed: URL | null = null;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    parsed = null;
+  }
+
+  const host = parsed?.hostname?.toLowerCase() || null;
+  const isIncidentIo = Boolean(
+    host && (host === 'api.incident.io' || host.endsWith('.incident.io') || host === 'incident.io')
+  );
+  const hasTokenInUrl = Boolean(parsed?.searchParams.get('token'));
+
+  return {
+    configured: Boolean(parsed),
+    provider: isIncidentIo ? 'incident.io' : 'generic',
+    rawUrl,
+    bearerToken,
+    targetHost: host,
+    hasTokenInUrl,
+    hasBearerToken: Boolean(bearerToken),
+  };
+}
+
+export function getSocWebhookStatus(): SocWebhookStatusResponse {
+  const target = resolveConfiguredSocAlertTarget();
+  return {
+    configured: target.configured,
+    provider: target.provider,
+    targetHost: target.targetHost,
+    hasBearerToken: target.hasBearerToken,
+    hasTokenInUrl: target.hasTokenInUrl,
+    envVars: ['INCIDENT_IO_ALERT_URL', 'INCIDENT_IO_ALERT_TOKEN', 'SOC_ALERT_WEBHOOK_URL'],
+  };
+}
+
+export function buildIncidentIoAlertPayload(
+  event: SocEvent,
+  options?: {
+    statusOverride?: 'firing' | 'resolved';
+    isTest?: boolean;
+  }
+): {
+  deduplicationKey: string;
+  alertStatus: 'firing' | 'resolved';
+  payload: Record<string, unknown>;
+} {
+  const alertStatus: 'firing' | 'resolved' =
+    options?.statusOverride || (event.status === 'RESOLVED' ? 'resolved' : 'firing');
+  const deduplicationKey = `ordal-soc-${event.id}`;
+  const title = `[ORDAL SOC ${event.severity}] ${event.category}: ${event.summary}`.slice(0, 200);
+  const descriptionLines = [
+    `Summary: ${event.summary}`,
+    `Severity: ${event.severity} | Category: ${event.category} | SOC Status: ${event.status}`,
+    `Source IP: ${event.ip} | Request: ${event.method} ${event.path}`,
+    event.actorEmail ? `Actor: ${event.actorEmail} (${event.actorRole || 'UNKNOWN'})` : null,
+    event.details ? `Details: ${event.details}` : null,
+    `Timestamp: ${event.timestamp}`,
+    options?.isTest ? 'Mode: Controlled incident.io integration test from ORDAL SOC' : null,
+  ].filter(Boolean);
+
+  const sourceUrl = getSafeSourceUrl();
+  const payload: Record<string, unknown> = {
+    // incident.io v2 HTTP Alert Events & Custom Alert Source fields
+    title,
+    status: alertStatus,
+    deduplication_key: deduplicationKey,
+    description: descriptionLines.join('\n'),
+    ...(sourceUrl ? { source_url: sourceUrl } : {}),
+    metadata: {
+      source: 'ORDAL_SOC',
+      severity: event.severity,
+      category: event.category,
+      soc_event_id: event.id,
+      soc_status: event.status,
+      ip: event.ip,
+      http_method: event.method,
+      path: event.path,
+      actor_email: event.actorEmail || null,
+      actor_role: event.actorRole || null,
+      environment: process.env.NODE_ENV || 'development',
+      is_test: Boolean(options?.isTest),
+    },
+    // Backwards-compatible summary fields for Slack / Discord / generic SIEM
+    text: title,
+    source: 'ORDAL_SOC',
+    event,
+  };
+
+  return { deduplicationKey, alertStatus, payload };
+}
+
+export async function dispatchSocWebhookAlert(
+  event: SocEvent,
+  options?: {
+    force?: boolean;
+    statusOverride?: 'firing' | 'resolved';
+    isTest?: boolean;
+    urlOverrideForTest?: string;
+    bearerTokenOverrideForTest?: string;
+    urlValidator?: (rawUrl: string) => Promise<string | null>;
+  }
+): Promise<SocWebhookDispatchResult> {
+  const { deduplicationKey, alertStatus, payload } = buildIncidentIoAlertPayload(event, {
+    statusOverride: options?.statusOverride,
+    isTest: options?.isTest,
+  });
+
+  if (!options?.force && event.severity !== 'HIGH' && event.severity !== 'CRITICAL') {
+    return {
+      configured: resolveConfiguredSocAlertTarget().configured,
+      provider: resolveConfiguredSocAlertTarget().provider,
+      delivered: false,
+      statusCode: null,
+      targetHost: resolveConfiguredSocAlertTarget().targetHost,
+      latencyMs: 0,
+      alertStatus,
+      deduplicationKey,
+      error: 'Severity event di bawah HIGH tidak dikirim otomatis ke alert eksternal.',
+      payloadPreview: payload,
+    };
+  }
+
+  const resolvedTarget = resolveConfiguredSocAlertTarget();
+  const rawUrl = options?.urlOverrideForTest?.trim() || resolvedTarget.rawUrl;
+  const bearerToken = options?.bearerTokenOverrideForTest?.trim() ?? resolvedTarget.bearerToken;
+
+  let provider: SocAlertProvider = resolvedTarget.provider;
+  let targetHost = resolvedTarget.targetHost;
+  let hasTokenInUrl = resolvedTarget.hasTokenInUrl;
+
+  if (options?.urlOverrideForTest) {
+    try {
+      const parsedOverride = new URL(rawUrl);
+      targetHost = parsedOverride.hostname.toLowerCase();
+      provider =
+        targetHost === 'api.incident.io' || targetHost.endsWith('.incident.io') || targetHost === 'incident.io'
+          ? 'incident.io'
+          : 'generic';
+      hasTokenInUrl = Boolean(parsedOverride.searchParams.get('token'));
+    } catch {
+      targetHost = null;
+      provider = 'none';
+    }
+  }
+
+  if (!rawUrl) {
+    return {
+      configured: false,
+      provider: 'none',
+      delivered: false,
+      statusCode: null,
+      targetHost: null,
+      latencyMs: 0,
+      alertStatus,
+      deduplicationKey,
+      error: 'INCIDENT_IO_ALERT_URL / SOC_ALERT_WEBHOOK_URL belum dikonfigurasi di environment server.',
+      payloadPreview: payload,
+    };
+  }
+
+  const validator = options?.urlValidator || resolveSafePublicWebhookUrl;
+  const safeWebhookUrl = await validator(rawUrl);
+  if (!safeWebhookUrl) {
+    return {
+      configured: true,
+      provider,
+      delivered: false,
+      statusCode: null,
+      targetHost,
+      latencyMs: 0,
+      alertStatus,
+      deduplicationKey,
+      error: 'URL webhook ditolak oleh proteksi keamanan (harus HTTPS publik dan bukan host/IP internal).',
+      payloadPreview: payload,
+    };
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'ORDAL-SOC-Alert/2.0',
+  };
+  if (bearerToken && !hasTokenInUrl) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+
+  const startedAt = Date.now();
+  try {
+    const res = await fetch(safeWebhookUrl, {
+      method: 'POST',
+      redirect: 'error',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5000),
+    });
+    const latencyMs = Date.now() - startedAt;
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      return {
+        configured: true,
+        provider,
+        delivered: false,
+        statusCode: res.status,
+        targetHost,
+        latencyMs,
+        alertStatus,
+        deduplicationKey,
+        error: `Endpoint merespons HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 160)}` : ''}`,
+        payloadPreview: payload,
+      };
+    }
+    return {
+      configured: true,
+      provider,
+      delivered: true,
+      statusCode: res.status,
+      targetHost,
+      latencyMs,
+      alertStatus,
+      deduplicationKey,
+      payloadPreview: payload,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      provider,
+      delivered: false,
+      statusCode: null,
+      targetHost,
+      latencyMs: Date.now() - startedAt,
+      alertStatus,
+      deduplicationKey,
+      error: err instanceof Error ? err.message : 'Gagal menghubungi endpoint alert eksternal.',
+      payloadPreview: payload,
+    };
+  }
+}
+
+export async function triggerSocAlertTest(params: {
+  actorEmail?: string;
+  ip?: string;
+  action?: 'firing' | 'resolved';
+  eventId?: string;
+}): Promise<SocWebhookTestResponse> {
+  const action: 'firing' | 'resolved' = params.action === 'resolved' ? 'resolved' : 'firing';
+  const store = loadSocStore();
+
+  let targetEvent: SocEvent | undefined;
+  if (action === 'resolved' && params.eventId) {
+    const found = updateSocEventStatus(params.eventId, 'RESOLVED');
+    if (found) {
+      targetEvent = found;
+    }
+  }
+
+  if (!targetEvent) {
+    targetEvent = {
+      id: params.eventId || `soc-test-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      timestamp: new Date().toISOString(),
+      severity: 'HIGH',
+      category: 'WAF_BLOCK',
+      ip: params.ip || '203.0.113.42',
+      method: 'POST',
+      path: '/api/soc/test-webhook',
+      actorEmail: params.actorEmail || 'super-admin@ordal.gg',
+      actorRole: 'SUPER_ADMIN',
+      summary:
+        action === 'resolved'
+          ? '[INCIDENT.IO TEST RESOLVED] Simulasi pemulihan alert keamanan ORDAL SOC.'
+          : '[INCIDENT.IO TEST FIRING] Simulasi alert WAF SQL Injection Probe dari ORDAL SOC.',
+      details:
+        'Pengujian integrasi incident.io HTTP Alert Source dari Super Admin SOC Command Center.',
+      status: action === 'resolved' ? 'RESOLVED' : 'OPEN',
+    };
+    store.events.unshift(targetEvent);
+    if (store.events.length > MAX_SOC_EVENTS) {
+      store.events = store.events.slice(0, MAX_SOC_EVENTS);
+    }
+    saveSocStore(store);
+  }
+
+  const dispatchResult = await dispatchSocWebhookAlert(targetEvent, {
+    force: true,
+    statusOverride: action,
+    isTest: true,
+  });
+
+  let message: string;
+  if (!dispatchResult.configured) {
+    message =
+      'Payload incident.io berhasil divalidasi dan dicatat di SOC, tetapi pengiriman eksternal dilewati karena INCIDENT_IO_ALERT_URL belum diset di server.';
+  } else if (dispatchResult.delivered) {
+    message = `Test alert (${action}) berhasil dikirim ke ${dispatchResult.provider} (${dispatchResult.targetHost}) dengan status HTTP ${dispatchResult.statusCode} dalam ${dispatchResult.latencyMs}ms.`;
+  } else {
+    message = `Pengiriman test alert (${action}) ke ${dispatchResult.targetHost || 'webhook'} gagal: ${dispatchResult.error || 'Unknown error'}.`;
+  }
+
+  return {
+    ...dispatchResult,
+    event: targetEvent,
+    message,
+  };
 }
 
 export function recordSocEvent(params: {
@@ -199,6 +597,9 @@ export function blockIpAddress(params: {
 }): SocBlockedIp {
   const store = loadSocStore();
   const cleanIp = params.ip.trim().replace(/^::ffff:/, '');
+  if (!net.isIP(cleanIp)) {
+    throw new Error('Format alamat IP tidak valid.');
+  }
   const now = new Date();
   const expiresAt =
     params.durationMinutes && params.durationMinutes > 0
@@ -241,9 +642,18 @@ export function updateSocEventStatus(eventId: string, status: SocEventStatus): S
   const store = loadSocStore();
   const idx = store.events.findIndex((e) => e.id === eventId);
   if (idx === -1) return null;
-  store.events[idx] = { ...store.events[idx], status };
+  const prevStatus = store.events[idx].status;
+  const updated: SocEvent = { ...store.events[idx], status };
+  store.events[idx] = updated;
   saveSocStore(store);
-  return store.events[idx];
+  if (
+    status === 'RESOLVED' &&
+    prevStatus !== 'RESOLVED' &&
+    (updated.severity === 'HIGH' || updated.severity === 'CRITICAL')
+  ) {
+    void dispatchSocWebhookAlert(updated, { statusOverride: 'resolved' });
+  }
+  return updated;
 }
 
 export function updateSocPolicy(patch: Partial<SocPolicy>, actorEmail: string, ip: string): SocPolicy {
@@ -417,6 +827,11 @@ export const socProtectionMiddleware: express.RequestHandler = (req, res, next) 
 
   const ip = getClientIp(req);
   const store = loadSocStore();
+
+  // 0. Reject HTTP Method Override header smuggling
+  if (req.headers['x-http-method-override']) {
+    return res.status(400).json({ error: 'Header X-HTTP-Method-Override tidak diizinkan.' });
+  }
 
   // 1. Strict API Security Headers
   if (store.policy.strictApiHeaders) {
