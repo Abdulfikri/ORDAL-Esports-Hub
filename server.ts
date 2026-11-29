@@ -53,6 +53,11 @@ import {
   updateSocPolicy,
 } from './socSecurity.ts';
 import { verifyFirebaseSuperAdminBearer } from './firebaseTokenVerifier.ts';
+import {
+  isPaymentOwnedByTeam,
+  isScrimChallengerUser,
+  isScrimHostUser,
+} from './src/lib/serverAuthorization.ts';
 
 const PLATFORM_LOBBY_FEE = 50000;
 
@@ -537,36 +542,10 @@ function sanitizePaymentsForRole(
   if (authUser.role === 'SUPER_ADMIN') return payments;
 
   if (authUser.role === 'TEAM') {
-    const teamNameLower = (authUser.teamProfile?.teamName || authUser.displayName || '')
-      .trim()
-      .toLowerCase();
-    const userEmailLower = authUser.email.trim().toLowerCase();
     return payments.filter((p) => {
       if (p.category === 'CASTER_PAYOUT') return false;
-      if (p.payerEmail && p.payerEmail.toLowerCase() === userEmailLower) return true;
-      if (teamNameLower && p.payerName.trim().toLowerCase() === teamNameLower) return true;
-      if (
-        p.category === 'SCRIM_REFUND' &&
-        teamNameLower &&
-        p.receiverName.trim().toLowerCase() === teamNameLower
-      ) {
-        return true;
-      }
-      if (p.scrimId) {
-        const sc = (db.scrims || []).find((s) => s.id === p.scrimId);
-        if (sc) {
-          if (p.scrimSide === 'host' && sc.hostTeamName.trim().toLowerCase() === teamNameLower) {
-            return true;
-          }
-          if (
-            p.scrimSide === 'challenger' &&
-            sc.challengerTeamName.trim().toLowerCase() === teamNameLower
-          ) {
-            return true;
-          }
-        }
-      }
-      return false;
+      const scrim = p.scrimId ? (db.scrims || []).find((s) => s.id === p.scrimId) : undefined;
+      return isPaymentOwnedByTeam(p, scrim, authUser);
     });
   }
 
@@ -646,14 +625,8 @@ function sanitizeStateForRole(db: OrdalDatabase, authUser: StoredUser | null): O
       : [];
 
   // Redact personal captain contacts (WA / Discord) for non-owners
-  const teamNameLower = authUser?.role === 'TEAM' ? (authUser.teamProfile?.teamName || '').toLowerCase() : '';
-  const teamTagLower = authUser?.role === 'TEAM' ? (authUser.teamProfile?.teamTag || '').toLowerCase() : '';
-
   const safeSquads = (db.squads || []).map((sq) => {
-    const isOwnTeam =
-      authUser?.role === 'TEAM' &&
-      ((teamNameLower && sq.name.toLowerCase() === teamNameLower) ||
-        (teamTagLower && sq.tag.toLowerCase() === teamTagLower));
+    const isOwnTeam = authUser?.role === 'TEAM' && sq.ownerUid === authUser.id;
     if (isOwnTeam) return sq;
     return {
       ...sq,
@@ -678,46 +651,15 @@ function sanitizeStateForRole(db: OrdalDatabase, authUser: StoredUser | null): O
   };
 }
 
-function isScrimHostUser(scrim: ScrimSession, user: StoredUser | null): boolean {
-  if (!user || user.role !== 'TEAM') return false;
-  if (scrim.hostUserId && scrim.hostUserId === user.id) return true;
-  if (scrim.hostUserEmail && scrim.hostUserEmail.toLowerCase() === user.email.toLowerCase()) {
-    return true;
-  }
-  const myTeamName = (user.teamProfile?.teamName || user.displayName || '').trim().toLowerCase();
-  return Boolean(myTeamName) && scrim.hostTeamName.trim().toLowerCase() === myTeamName;
-}
-
-function isScrimChallengerUser(scrim: ScrimSession, user: StoredUser | null): boolean {
-  if (!user || user.role !== 'TEAM') return false;
-  if (scrim.challengerUserId && scrim.challengerUserId === user.id) return true;
-  if (
-    scrim.challengerUserEmail &&
-    scrim.challengerUserEmail.toLowerCase() === user.email.toLowerCase()
-  ) {
-    return true;
-  }
-  const myTeamName = (user.teamProfile?.teamName || user.displayName || '').trim().toLowerCase();
-  return (
-    Boolean(myTeamName) &&
-    Boolean(scrim.challengerTeamName) &&
-    scrim.challengerTeamName.trim().toLowerCase() === myTeamName
-  );
-}
-
 function sanitizeScrimForRole(sc: ScrimSession, authUser: StoredUser | null): ScrimSession {
   if (authUser?.role === 'SUPER_ADMIN') {
     return sc;
   }
   const isHost = isScrimHostUser(sc, authUser);
   const isChallenger = isScrimChallengerUser(sc, authUser);
-  const userEmailLower = authUser?.email?.trim().toLowerCase() || '';
 
   const safeApps = (sc.challengerApplications || []).map((appItem) => {
-    const isApplicant =
-      Boolean(authUser) &&
-      (appItem.applicantUserId === authUser!.id ||
-        (userEmailLower && appItem.applicantEmail.toLowerCase() === userEmailLower));
+    const isApplicant = Boolean(authUser && appItem.applicantUserId === authUser.id);
     if (isHost || isApplicant) {
       return appItem;
     }
@@ -731,7 +673,7 @@ function sanitizeScrimForRole(sc: ScrimSession, authUser: StoredUser | null): Sc
   const safeRefunds = (sc.refundRequests || [])
     .filter((r) => {
       if (!authUser || authUser.role !== 'TEAM') return false;
-      if (userEmailLower && r.requestedByEmail.toLowerCase() === userEmailLower) return true;
+      if (r.requestedByUid === authUser.id) return true;
       if (isHost && r.side === 'host') return true;
       if (isChallenger && r.side === 'challenger') return true;
       return false;
@@ -2566,6 +2508,7 @@ function ensurePaymentRecords(db: OrdalDatabase): boolean {
           invoiceNumber: formatInvoiceCode('SCR', sc.id, s.suffix),
           category: 'SCRIM_SPLIT_BILL',
           status,
+          ownerUid: s.side === 'host' ? sc.hostUserId : sc.challengerUserId,
           scrimId: sc.id,
           scrimSide: s.side,
           casterId: sc.casterId && sc.casterId !== 'none' ? sc.casterId : undefined,
@@ -2590,6 +2533,11 @@ function ensurePaymentRecords(db: OrdalDatabase): boolean {
         byId.set(id, rec);
         mutated = true;
       } else {
+        const ownerUid = s.side === 'host' ? sc.hostUserId : sc.challengerUserId;
+        if (!existing.ownerUid && ownerUid) {
+          existing.ownerUid = ownerUid;
+          mutated = true;
+        }
         // Keep scrim paid truth synced if paid externally via legacy/admin lock
         if (s.paid && existing.status !== 'VERIFIED') {
           existing.status = 'VERIFIED';
@@ -2623,6 +2571,7 @@ function ensurePaymentRecords(db: OrdalDatabase): boolean {
           invoiceNumber: formatInvoiceCode('RFD', r.id),
           category: 'SCRIM_REFUND',
           status: mappedStatus,
+          ownerUid: r.side === 'host' ? sc.hostUserId : sc.challengerUserId,
           scrimId: sc.id,
           scrimSide: r.side,
           game: sc.game,
@@ -2665,6 +2614,12 @@ function ensurePaymentRecords(db: OrdalDatabase): boolean {
         db.payments.unshift(rec);
         byId.set(id, rec);
         mutated = true;
+      } else {
+        const ownerUid = r.side === 'host' ? sc.hostUserId : sc.challengerUserId;
+        if (!existing.ownerUid && ownerUid) {
+          existing.ownerUid = ownerUid;
+          mutated = true;
+        }
       }
     }
   }
@@ -2927,7 +2882,7 @@ async function startServer() {
 
   const strictHeadersMode =
     getConfiguredEnvSecret('STRICT_PRODUCTION_HEADERS') === 'true' ||
-    (process.env.NODE_ENV === 'production' && getConfiguredEnvSecret('ALLOW_PREVIEW_IFRAME') === 'false');
+    (process.env.NODE_ENV === 'production' && getConfiguredEnvSecret('ALLOW_PREVIEW_IFRAME') !== 'true');
   const configuredFrameAncestors = getConfiguredEnvSecret('CSP_FRAME_ANCESTORS') || '';
 
   // HTTP Security Headers (iframe-safe for preview environments; tightens in strict production mode)
@@ -5390,7 +5345,8 @@ async function startServer() {
     if (!Array.isArray(scrim.refundRequests)) {
       scrim.refundRequests = [];
     }
-    if (scrim.refundRequests.some((r) => r.requestedByEmail.toLowerCase() === authUser.email.toLowerCase())) {
+    const refundSide = isChallenger ? 'challenger' : 'host';
+    if (scrim.refundRequests.some((r) => r.side === refundSide)) {
       return res.status(400).json({
         error: 'Tim Anda sudah mengajukan refund untuk sesi scrim ini.',
       });
@@ -5401,13 +5357,14 @@ async function startServer() {
     scrim.refundRequests.push({
       id: makeId('rfd'),
       teamName,
-      side: isChallenger ? 'challenger' : 'host',
+      side: refundSide,
       amount: scrim.splitCostPerTeam,
       bankOrWallet,
       accountNumber,
       accountName,
       reason: reason || 'Scrim ditolak oleh Caster',
       status: 'REQUESTED',
+      requestedByUid: authUser.id,
       requestedByEmail: authUser.email,
       requestedAt: new Date().toISOString(),
     });
@@ -5545,28 +5502,20 @@ async function startServer() {
       return res.status(404).json({ error: 'Sesi scrim terkait invoice tidak ditemukan.' });
     }
 
-    if (authUser.role === 'TEAM') {
-      const myTeam = (authUser.teamProfile?.teamName || authUser.displayName || '').trim().toLowerCase();
-      const expectedTeam = (
-        payment.scrimSide === 'challenger' ? scrim.challengerTeamName : scrim.hostTeamName
-      )
-        .trim()
-        .toLowerCase();
-      if (!myTeam || myTeam !== expectedTeam) {
-        recordSocEvent({
-          severity: 'HIGH',
-          category: 'RBAC_VIOLATION',
-          ip: getClientIp(req),
-          method: req.method,
-          path: req.path,
-          actorEmail: authUser.email,
-          actorRole: authUser.role,
-          summary: `Percobaan inisiasi checkout gateway invoice tim lain (${payment.invoiceNumber}) oleh ${authUser.email}.`,
-        });
-        return res.status(403).json({
-          error: 'Anda hanya dapat membuat checkout pembayaran untuk invoice milik tim Anda sendiri.',
-        });
-      }
+    if (authUser.role === 'TEAM' && !isPaymentOwnedByTeam(payment, scrim, authUser)) {
+      recordSocEvent({
+        severity: 'HIGH',
+        category: 'RBAC_VIOLATION',
+        ip: getClientIp(req),
+        method: req.method,
+        path: req.path,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        summary: `Percobaan inisiasi checkout gateway invoice tim lain (${payment.invoiceNumber}) oleh ${authUser.email}.`,
+      });
+      return res.status(403).json({
+        error: 'Anda hanya dapat membuat checkout pembayaran untuk invoice milik tim Anda sendiri.',
+      });
     }
 
     const channel = String(req.body.channel || 'QRIS_DINAMIS').trim().toUpperCase() as GatewayChannel;
@@ -5633,9 +5582,11 @@ async function startServer() {
     res.json({ payment, gatewayMode: PAYMENT_GATEWAY_PROVIDER_MODE });
   });
 
-  app.post('/api/payments/:id/sandbox-simulate', requireRoles('TEAM', 'SUPER_ADMIN'), (req, res) => {
+  app.post('/api/payments/:id/sandbox-simulate', requireRoles('SUPER_ADMIN'), (req, res) => {
     const allowSandbox =
-      PAYMENT_GATEWAY_PROVIDER_MODE === 'SANDBOX' && getConfiguredEnvSecret('PAYMENT_ALLOW_SANDBOX') !== 'false';
+      PAYMENT_GATEWAY_PROVIDER_MODE === 'SANDBOX' &&
+      getConfiguredEnvSecret('PAYMENT_ALLOW_SANDBOX') === 'true' &&
+      process.env.NODE_ENV !== 'production';
     if (!allowSandbox) {
       return res.status(403).json({
         error: 'Simulasi Sandbox dinonaktifkan pada konfigurasi server produksi.',
@@ -5660,21 +5611,6 @@ async function startServer() {
       return res.status(400).json({
         error: 'Silakan generate QRIS Dinamis atau Nomor Virtual Account terlebih dahulu.',
       });
-    }
-
-    if (authUser.role === 'TEAM' && payment.scrimId) {
-      const scrim = db.scrims.find((s) => s.id === payment.scrimId);
-      const myTeam = (authUser.teamProfile?.teamName || authUser.displayName || '').trim().toLowerCase();
-      const expectedTeam = (
-        (payment.scrimSide === 'challenger' ? scrim?.challengerTeamName : scrim?.hostTeamName) || ''
-      )
-        .trim()
-        .toLowerCase();
-      if (!myTeam || myTeam !== expectedTeam) {
-        return res.status(403).json({
-          error: 'Anda tidak berhak menyimulasikan pembayaran untuk invoice tim lain.',
-        });
-      }
     }
 
     const refCode = `SBX-${payment.gatewayChannel}-${Date.now().toString(36).toUpperCase()}`;
@@ -5830,28 +5766,20 @@ async function startServer() {
       return res.status(404).json({ error: 'Sesi scrim terkait invoice tidak ditemukan.' });
     }
 
-    if (authUser.role === 'TEAM') {
-      const myTeam = (authUser.teamProfile?.teamName || authUser.displayName || '').trim().toLowerCase();
-      const expectedTeam = (
-        payment.scrimSide === 'challenger' ? scrim.challengerTeamName : scrim.hostTeamName
-      )
-        .trim()
-        .toLowerCase();
-      if (!myTeam || myTeam !== expectedTeam) {
-        recordSocEvent({
-          severity: 'HIGH',
-          category: 'RBAC_VIOLATION',
-          ip: getClientIp(req),
-          method: req.method,
-          path: req.path,
-          actorEmail: authUser.email,
-          actorRole: authUser.role,
-          summary: `Percobaan kirim bukti bayar invoice tim lain (${payment.invoiceNumber}) oleh ${authUser.email}.`,
-        });
-        return res.status(403).json({
-          error: 'Anda hanya dapat mengirimkan bukti pembayaran untuk invoice milik tim Anda sendiri.',
-        });
-      }
+    if (authUser.role === 'TEAM' && !isPaymentOwnedByTeam(payment, scrim, authUser)) {
+      recordSocEvent({
+        severity: 'HIGH',
+        category: 'RBAC_VIOLATION',
+        ip: getClientIp(req),
+        method: req.method,
+        path: req.path,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        summary: `Percobaan kirim bukti bayar invoice tim lain (${payment.invoiceNumber}) oleh ${authUser.email}.`,
+      });
+      return res.status(403).json({
+        error: 'Anda hanya dapat mengirimkan bukti pembayaran untuk invoice milik tim Anda sendiri.',
+      });
     }
 
     const rawMethod = String(req.body.paymentMethod || '').trim().toUpperCase() as PaymentMethod;
@@ -6098,6 +6026,7 @@ async function startServer() {
       side: 'host' | 'challenger';
       teamName: string;
       email: string;
+      ownerUid?: string;
       amount: number;
     }> = [];
     if (wasHostPaid) {
@@ -6105,6 +6034,7 @@ async function startServer() {
         side: 'host',
         teamName: scrim.hostTeamName,
         email: scrim.hostUserEmail || authUser?.email || 'team@ordal.id',
+        ownerUid: scrim.hostUserId,
         amount: paidHostInv?.baseAmount ?? scrim.splitCostPerTeam,
       });
     }
@@ -6113,6 +6043,7 @@ async function startServer() {
         side: 'challenger',
         teamName: scrim.challengerTeamName,
         email: scrim.challengerUserEmail || authUser?.email || 'team@ordal.id',
+        ownerUid: scrim.challengerUserId,
         amount: paidChallengerInv?.baseAmount ?? scrim.splitCostPerTeam,
       });
     }
@@ -6126,6 +6057,7 @@ async function startServer() {
           id: rfdId,
           teamName: rs.teamName,
           side: rs.side,
+          requestedByUid: rs.ownerUid,
           amount: rs.amount,
           bankOrWallet: 'ORDAL Escrow Refund',
           accountNumber: 'KONFIRMASI-ADMIN',
@@ -6140,6 +6072,7 @@ async function startServer() {
           invoiceNumber: formatInvoiceCode('RFD', rfdId),
           category: 'SCRIM_REFUND',
           status: 'PENDING_VALIDATION',
+          ownerUid: rs.ownerUid,
           scrimId: scrim.id,
           scrimSide: rs.side,
           game: scrim.game,
@@ -7938,11 +7871,15 @@ async function startServer() {
 
   // Vite middleware for dev or static dist for production
   if (process.env.NODE_ENV !== 'production') {
+    const viteAllowedHosts = (process.env.DEV_SERVER_ALLOWED_HOSTS || '')
+      .split(',')
+      .map((host) => host.trim())
+      .filter(Boolean);
     const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
       createViteServer({
         server: {
           middlewareMode: true,
-          allowedHosts: true,
+          ...(viteAllowedHosts.length ? { allowedHosts: viteAllowedHosts } : {}),
           hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
         },
         appType: 'spa',

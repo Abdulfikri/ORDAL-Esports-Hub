@@ -3,6 +3,11 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const devServerAllowedHosts = (process.env.DEV_SERVER_ALLOWED_HOSTS || '')
+  .split(',')
+  .map((host) => host.trim())
+  .filter(Boolean);
+
 export default defineConfig(() => {
   return {
     publicDir: path.resolve(import.meta.dirname, 'public'),
@@ -22,8 +27,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // Allow AI Studio Cloud Run preview hosts when running behind a reverse proxy.
-      allowedHosts: true as const,
+      ...(devServerAllowedHosts.length ? { allowedHosts: devServerAllowedHosts } : {}),
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
